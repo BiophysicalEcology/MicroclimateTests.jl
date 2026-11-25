@@ -32,7 +32,7 @@ julia site_plots.jl    # cross-site plots from comparison.jl's all_stats.csv
 | `OZFLUX_GROUND_STABILITY` | `louis` | ground stability: `louis`, `richardson`, `obukhov` |
 | `OZFLUX_FREE_CONVECTION` | `0.04` | free-convection velocity floor, m/s |
 | `OZFLUX_GROUND_TEMPERATURE` | `soil` | ground temperature in the canopy solve: `soil` or `hour_start` |
-| `OZFLUX_GROUND_ROUGHNESS` | from `settings/sites.toml` | ground roughness height for every site, m |
+| `OZFLUX_GROUND_ROUGHNESS` | from `settings/sites.toml` | ground roughness length for every site, m |
 | `OZFLUX_EXTRA_SOIL_DEPTHS` | none | extra soil nodes, m, comma separated |
 | `OZFLUX_LONGWAVE` | `radiosity` | longwave: `radiosity`, `layered`, `black_body` |
 | `OZFLUX_LITTER` | `site` | litter: `site` or `none` |

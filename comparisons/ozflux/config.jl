@@ -39,7 +39,7 @@ canopy_air_profile_model_choice = Dict(
 # Mixing at canopy top as a multiple of the surface layer's
 roughness_sublayer_choice = Microclimate.CanopyTopMixingEnhancement(;
     max_enhancement=parse(Float64, get(ENV, "OZFLUX_CANOPY_TOP_ENHANCEMENT", "6.0")))
-# Ground roughness height in m for every site, or settings/sites.toml's when unset
+# Ground roughness length in m for every site, or settings/sites.toml's when unset
 ground_roughness_override = haskey(ENV, "OZFLUX_GROUND_ROUGHNESS") ? parse(Float64, ENV["OZFLUX_GROUND_ROUGHNESS"]) * u"m" : nothing
 # Soil nodes in m added to the grid, comma separated
 extra_soil_depths_m = parse.(Float64, filter(!isempty, split(get(ENV, "OZFLUX_EXTRA_SOIL_DEPTHS", ""), ",")))

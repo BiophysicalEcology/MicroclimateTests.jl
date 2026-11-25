@@ -279,7 +279,7 @@ function prepare_site(site_name, years; max_days=nothing, litter_model=site_litt
         deep_soil_temperature = fill(mean_air_temperature, ndays),  # no borehole climatology available; site-year mean air temp as a stand-in
         leaf_area_index = fill(leaf_area_index, ndays),  # only read by NoCanopy's ET partitioning; MultilayerCanopy uses its own plant_area_index
         albedo = fill(site_albedo(site_name), ndays),
-        roughness_height = fill(something(ground_roughness_override, site_ground_roughness_height(site_name)), ndays),
+        ground_roughness_length = fill(something(ground_roughness_override, site_ground_roughness_length(site_name)), ndays),
     )
 
     site = Site(;

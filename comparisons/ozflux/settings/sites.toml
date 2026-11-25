@@ -14,8 +14,8 @@ leaf_transmittance = 0.25
 pai_shape = "uniform"
 # Soil (root) water potential at which stomata close; no site-specific literature values yet
 stomatal_closure_potential = "-1500 J/kg"
-# Ground roughness height under the canopy (NicheMapR's default, no site data)
-ground_roughness_height = "0.004 m"
+# Ground roughness length under the canopy (NicheMapR's default, no site data)
+ground_roughness_length = "0.004 m"
 # Optional per-site keys, absent by default:
 #   land_cover_class          for sites missing from land_cover_classes.toml
 #   measured_leaf_area_index  replaces MODIS's

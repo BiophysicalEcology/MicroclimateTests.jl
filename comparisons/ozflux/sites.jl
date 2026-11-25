@@ -167,4 +167,4 @@ function site_litter(site_name)
     moisture = litter_moisture_choice == "wet" ? Microclimate.WetLitter(; element_vapor_resistance) : Microclimate.DryLitter()
     return Microclimate.LitterLayer(; dry_mass, thickness, cover_fraction = 1.0 - gap, albedo, moisture)
 end
-site_ground_roughness_height(site_name) = site_setting(site_name, "ground_roughness_height")
+site_ground_roughness_length(site_name) = site_setting(site_name, "ground_roughness_length")
