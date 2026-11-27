@@ -11,9 +11,9 @@ Runs Microclimate.jl at the TERN OzFlux flux towers ([ozflux.org.au](https://ozf
 ## Run
 
 ```
-julia comparison.jl    # every site, stats and plots into the outputs folder
-julia single_site.jl   # one site, for debugging
-julia site_plots.jl    # cross-site plots from comparison.jl's all_stats.csv
+julia --project -t auto comparison.jl   # every site, stats and plots into the outputs folder
+julia --project single_site.jl          # one site, for debugging
+julia --project site_plots.jl           # cross-site plots from comparison.jl's all_stats.csv
 ```
 
 ## Folders
@@ -30,6 +30,8 @@ julia site_plots.jl    # cross-site plots from comparison.jl's all_stats.csv
 | `OZFLUX_AIR_PROFILE` | `exact` | in-canopy air profile: `exact` or `bulk` Raupach, `ktheory` |
 | `OZFLUX_CANOPY_TOP_ENHANCEMENT` | `6.0` | canopy-top mixing enhancement |
 | `OZFLUX_GROUND_STABILITY` | `louis` | ground stability: `louis`, `richardson`, `obukhov` |
+| `OZFLUX_UNSTABLE_STABILITY` | `paulson_dyer` | unstable boundary-layer corrections: `paulson_dyer` or `nichemapr` |
+| `OZFLUX_STABLE_STABILITY` | `cheng_brutsaert` | stable boundary-layer corrections: `cheng_brutsaert`, `beljaars_holtslag`, `businger_linear`, `nichemapr` |
 | `OZFLUX_FREE_CONVECTION` | `0.04` | free-convection velocity floor, m/s |
 | `OZFLUX_GROUND_TEMPERATURE` | `soil` | ground temperature in the canopy solve: `soil` or `hour_start` |
 | `OZFLUX_GROUND_ROUGHNESS` | from `settings/sites.toml` | ground roughness length for every site, m |
