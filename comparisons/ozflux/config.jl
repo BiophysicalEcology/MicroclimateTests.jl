@@ -46,8 +46,13 @@ extra_soil_depths_m = parse.(Float64, filter(!isempty, split(get(ENV, "OZFLUX_EX
 # Longwave: "radiosity" (LayeredRadiosityExchange), "layered" (LayeredLongwaveExchange) or "black_body" (BlackBodyLongwaveExchange, as micropoint)
 longwave_model_choice = Dict("radiosity" => () -> LayeredRadiosityExchange(), "layered" => () -> LayeredLongwaveExchange(),
     "black_body" => () -> Microclimate.BlackBodyLongwaveExchange())[get(ENV, "OZFLUX_LONGWAVE", "radiosity")]()
+# Unstable stability corrections: "paulson_dyer" or "nichemapr"
+unstable_stability_choice = Dict("paulson_dyer" => PaulsonDyer, "nichemapr" => NicheMapRUnstable)[get(ENV, "OZFLUX_UNSTABLE_STABILITY", "paulson_dyer")]()
+# Stable stability corrections: "cheng_brutsaert", "beljaars_holtslag" (ECMWF), "businger_linear" or "nichemapr"
+stable_stability_choice = Dict("cheng_brutsaert" => ChengBrutsaert, "beljaars_holtslag" => BeljaarsHoltslag,
+    "businger_linear" => BusingerLinear, "nichemapr" => NicheMapRStable)[get(ENV, "OZFLUX_STABLE_STABILITY", "cheng_brutsaert")]()
 boundary_layer_model_choice = MoninObukhov(; stability_limit=Microclimate.MomentumCorrectionLimit(),
-    stability_functions=ChengBrutsaert(; momentum_dyer_constant=16.0, heat_dyer_constant=16.0))
+    unstable_stability=unstable_stability_choice, stable_stability=stable_stability_choice)
 vapour_pressure_equation_choice = VapourPressureLookup()
 canopy_wind_model_choice = ExponentialCanopyWindAttenuation(; thermal_roughness_model=ScalarRoughnessRatio(; ratio=0.5))
 # Soil texture to Campbell hydraulics, for SLGA and measured horizons
