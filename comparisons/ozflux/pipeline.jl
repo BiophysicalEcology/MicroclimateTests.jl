@@ -132,10 +132,17 @@ end
 # Both ends of every Ts and Sws depth range: the depths _build_depths lands nodes on
 _observed_depths_m(hourly) = [d for prefix in ("Ts", "Sws") for r in _hourly_depth_series(hourly, prefix) for d in (r.top_m, r.bottom_m)]
 
+# The middles of SLGA's depth bins, 0-5, 5-15, 15-30, 30-60, 60-100 and 100-200 cm
+const SLGA_DEPTH_MIDDLES = [2.5, 10.0, 22.5, 45.0, 80.0, 150.0]u"cm"
+
 # SLGA soil at the site's cell
-_slga_soil_profile(latitude, longitude, depths) =
-    build_soil_profile(SLGA, (ustrip(u"°", longitude), ustrip(u"°", latitude));
-        depths, pedotransfer_model = pedotransfer_model_choice).soil_profile
+function _slga_soil_profile(latitude, longitude, depths)
+    cell(layer) = [Raster(path; lazy=true)[X(Near(ustrip(u"°", longitude))), Y(Near(ustrip(u"°", latitude)))]
+        for path in getraster(SLGA, layer; depth=collect(RasterDataSources.depths(SLGA)))]
+    texture = international_to_usda_texture(; clay_percent=cell(:clay), silt_percent=cell(:silt), sand_percent=cell(:sand))
+    return pedotransfer_soil_profile(pedotransfer_model_choice, depths; texture_depths=SLGA_DEPTH_MIDDLES,
+        texture..., bulk_density=cell(:bdod) .* u"Mg/m^3")
+end
 
 # Soil profile from soil_source(site_name), cached; :slga_uniform is SLGA flattened to one slab, for micropoint
 const _SOIL_CACHE = Dict{Tuple{String,Vector{Float64},Symbol},Any}()

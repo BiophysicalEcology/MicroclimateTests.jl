@@ -1,6 +1,6 @@
 # Entry point: runs every site on tower forcing over its run years, writes all_stats.csv and prints a cross-site summary
 
-using Microclimate, MicroclimateMapper, Unitful, FluidProperties, SolarRadiation, OrdinaryDiffEqSDIRK
+using Microclimate, Unitful, FluidProperties, SolarRadiation, OrdinaryDiffEqSDIRK
 using CSV, DataFrames, Dates, Statistics, Printf, Plots
 using Rasters, ArchGDAL, NCDatasets, RasterDataSources
 using Serialization
