@@ -60,6 +60,8 @@ pedotransfer_model_choice = CampbellParticleSize()
 
 save_outputs = true
 outputs_dir = get(ENV, "OZFLUX_OUTPUTS_DIR", joinpath(@__DIR__, "outputs", "default"))
+# Also run micropoint (R) at every site, on the same forcing, canopy and soil: "true" or "false"
+compare_micropoint = get(ENV, "OZFLUX_MICROPOINT", "false") == "true"
 # Litter: "site" (settings/sites.toml's) or "none"
 litter_choice = get(ENV, "OZFLUX_LITTER", "site")
 # Litter moisture: "dry" (DryLitter) or "wet" (WetLitter)

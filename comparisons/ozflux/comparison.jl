@@ -1,4 +1,5 @@
-# Entry point: runs every site on tower forcing over its run years, writes all_stats.csv and prints a cross-site summary
+# Entry point: runs every site on tower forcing over its run years, writes all_stats.csv and prints a cross-site summary;
+# with OZFLUX_MICROPOINT=true also runs micropoint at every site, writes micropoint_stats.csv and compares the two
 
 using Microclimate, Unitful, FluidProperties, SolarRadiation, OrdinaryDiffEqSDIRK
 using CSV, DataFrames, Dates, Statistics, Printf, Plots
@@ -33,19 +34,29 @@ for site_name in sites
     end
 end
 results = Vector{Any}(undef, length(prepared))
+micropoint_results = Vector{Any}(nothing, length(prepared))
 if rescore
     results .= prepared
 else
     println("\nSolving $(length(prepared)) sites on $(Threads.nthreads()) threads...")
     Threads.@threads :dynamic for i in eachindex(prepared)
         results[i] = try
+            # Solve times are compiled code only: the first solve compiles this site's model types
+            Microclimate.solve(prepared[i].problem)
             solve_site(prepared[i])
+        catch err
+            err
+        end
+        compare_micropoint && !(results[i] isa Exception) || continue
+        micropoint_results[i] = try
+            run_micropoint(results[i])
         catch err
             err
         end
     end
 end
-for (prep, result) in zip(prepared, results)
+micropoint_stats = DataFrame()
+for (prep, result, micropoint) in zip(prepared, results, micropoint_results)
     if result isa Exception
         fail!(prep.site_name, result)
         continue
@@ -58,9 +69,17 @@ for (prep, result) in zip(prepared, results)
     catch err
         fail!(prep.site_name, err)
     end
+    micropoint === nothing && continue
+    try
+        micropoint isa Exception && throw(micropoint)
+        append!(micropoint_stats, report_micropoint_results(result, micropoint); cols=:union)
+    catch err
+        fail!("$(prep.site_name) micropoint", err)
+    end
 end
 mkpath(outputs_dir)
 CSV.write(joinpath(outputs_dir, "all_stats.csv"), all_stats)
+nrow(micropoint_stats) > 0 && CSV.write(joinpath(outputs_dir, "micropoint_stats.csv"), micropoint_stats)
 
 # ── Cross-site summary: mean bias and RMSE of each variable over the sites measuring it ──
 if nrow(all_stats) > 0
@@ -72,6 +91,22 @@ if nrow(all_stats) > 0
     for v in unique(sub.variable)
         rows = filter(r -> r.variable == v, sub)
         @printf("  %-32s  %5d   %+8.3f / %7.3f  %s\n", v, nrow(rows), mean(rows.bias), mean(rows.rmse), only(unique(rows.units)))
+    end
+    # Microclimate.jl and micropoint over the sites and variables both have
+    if nrow(micropoint_stats) > 0
+        both = innerjoin(select(all_stats, :site, :variable, :units, :rmse, :bias, :solve_time),
+            select(micropoint_stats, :site, :variable, :rmse, :bias, :solve_time); on=[:site, :variable], renamecols="" => "_micropoint")
+        filter!(r -> isfinite(r.rmse) && isfinite(r.rmse_micropoint), both)
+        println("\n" * "="^72)
+        println("Microclimate.jl vs micropoint — $(length(unique(both.site))) site(s)")
+        println("="^72)
+        println(rpad("Variable", 34) * "  sites   RMSE Microclimate.jl / micropoint   bias Microclimate.jl / micropoint   units")
+        for rows in groupby(both, :variable; sort=false)
+            @printf("  %-32s  %5d   %10.3f / %-10.3f              %+8.3f / %-+8.3f              %s\n", rows.variable[1], nrow(rows),
+                mean(rows.rmse), mean(rows.rmse_micropoint), mean(rows.bias), mean(rows.bias_micropoint), rows.units[1])
+        end
+        times = unique(select(both, :site, :solve_time, :solve_time_micropoint))
+        @printf("\nMean solve time per site: Microclimate.jl %.1f s, micropoint %.1f s\n", mean(times.solve_time), mean(times.solve_time_micropoint))
     end
     isempty(failures) || println("\nFailed:")
     for (s, e) in failures

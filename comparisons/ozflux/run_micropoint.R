@@ -1,15 +1,8 @@
-# run_micropoint_ozflux_vegetated.R — runs micropoint's own vegetated
-# RunModelFull on OzFlux tower forcing (climdata.csv/params.csv/
-# soil_profile.csv, already written by write_ozflux_micropoint_inputs.jl
-# from the same comparisons/ozflux `result` Microclimate.jl solved) plus
-# canopy_params.csv (that run's own MultilayerCanopy spec) and
-# canopy_layers.csv (micropoint's own evenly-spaced PAI grid, shaped to
-# match Julia's PAI profile). Adapted from micropoint/run_micropoint_
-# vegetated.R (same vegp mapping) and micropoint/run_micropoint.R
-# (organic-top-layer soil override), but reads zref/PAI shape from files
-# instead of hardcoding.
+# Runs micropoint's vegetated RunModelFull on the CSVs micropoint.jl's write_micropoint_inputs
+# writes from a solved site: the same tower forcing, canopy and soil as Microclimate.jl.
+# Writes every output matrix as veg_<name>.csv, the solve time and the soil depths.
 #
-# Usage: Rscript run_micropoint_ozflux_vegetated.R <outdir>
+# Usage: Rscript run_micropoint.R <outdir>
 
 options(error = function() {
   traceback(2)
@@ -18,7 +11,7 @@ options(error = function() {
 
 args <- commandArgs(trailingOnly = TRUE)
 outdir <- args[1]
-if (is.na(outdir)) stop("Usage: Rscript run_micropoint_ozflux_vegetated.R <outdir>")
+if (is.na(outdir)) stop("Usage: Rscript run_micropoint.R <outdir>")
 
 suppressMessages(library(micropoint))
 

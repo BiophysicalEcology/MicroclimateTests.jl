@@ -98,7 +98,7 @@ _build_depths(base_depths_m, extra_depths_m) = sort(unique(vcat(base_depths_m, e
 
 # Canopy height grid: N_CANOPY_LAYERS evenly-spaced points from 0 to
 # canopy_height -- the same scheme micropoint's own R model uses (see
-# write_ozflux_micropoint_inputs.jl's micropoint_canopy_layers), matched at
+# micropoint.jl's micropoint_canopy_layers), matched at
 # the same N=50 so the two models' PAI/layer structure is directly
 # comparable. A single special-cased near-ground insertion (kept resolution
 # to ~15 layers otherwise) was tried first but created a genuine artifact:

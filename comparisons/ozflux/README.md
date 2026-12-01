@@ -14,7 +14,12 @@ Runs Microclimate.jl at the TERN OzFlux flux towers ([ozflux.org.au](https://ozf
 julia --project -t auto comparison.jl   # every site, stats and plots into the outputs folder
 julia --project single_site.jl          # one site, for debugging
 julia --project site_plots.jl           # cross-site plots from comparison.jl's all_stats.csv
+julia --project compare_runs.jl <old> <new>   # per variable, sites better, the same or worse between two runs
 ```
+
+## micropoint
+
+With `OZFLUX_MICROPOINT=true`, `comparison.jl` also runs [micropoint](https://github.com/ilyamaclean/micropoint)'s vegetated `RunModelFull` at every site, on the same tower forcing, canopy and soil, through `run_micropoint.R` (install it with `../../micropoint/install_micropoint.R`). micropoint is scored against the same observations with the same variable names, into `micropoint_stats.csv`, and the summary compares the two models over the sites and variables both have. micropoint's output stops at the canopy top, so heights above it and the surface fluxes are Microclimate.jl only. Solve times exclude compilation.
 
 ## Folders
 
@@ -39,4 +44,5 @@ julia --project site_plots.jl           # cross-site plots from comparison.jl's 
 | `OZFLUX_LONGWAVE` | `radiosity` | longwave: `radiosity`, `layered`, `black_body` |
 | `OZFLUX_LITTER` | `site` | litter: `site` or `none` |
 | `OZFLUX_LITTER_MOISTURE` | `dry` | litter moisture: `dry` or `wet` |
+| `OZFLUX_MICROPOINT` | `false` | also run micropoint at every site: `true` or `false` |
 | `MICROCLIMATETESTS_RESCORE` | `false` | rescore saved results without solving |
