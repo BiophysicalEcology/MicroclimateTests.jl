@@ -41,8 +41,6 @@ else
     println("\nSolving $(length(prepared)) sites on $(Threads.nthreads()) threads...")
     Threads.@threads :dynamic for i in eachindex(prepared)
         results[i] = try
-            # Solve times are compiled code only: the first solve compiles this site's model types
-            Microclimate.solve(prepared[i].problem)
             solve_site(prepared[i])
         catch err
             err
@@ -54,6 +52,13 @@ else
             err
         end
     end
+end
+
+# Speed: one site's compiled Microclimate.jl solve and its micropoint run, each alone on the machine
+benchmark = compare_micropoint && !rescore ? findfirst(r -> !(r isa Exception) && r.site_name == benchmark_site, results) : nothing
+if benchmark !== nothing
+    julia_time = @elapsed Microclimate.solve(results[benchmark].problem)
+    micropoint_time = run_micropoint(results[benchmark]).solve_time
 end
 micropoint_stats = DataFrame()
 for (prep, result, micropoint) in zip(prepared, results, micropoint_results)
@@ -94,8 +99,8 @@ if nrow(all_stats) > 0
     end
     # Microclimate.jl and micropoint over the sites and variables both have
     if nrow(micropoint_stats) > 0
-        both = innerjoin(select(all_stats, :site, :variable, :units, :rmse, :bias, :solve_time),
-            select(micropoint_stats, :site, :variable, :rmse, :bias, :solve_time); on=[:site, :variable], renamecols="" => "_micropoint")
+        both = innerjoin(select(all_stats, :site, :variable, :units, :rmse, :bias),
+            select(micropoint_stats, :site, :variable, :rmse, :bias); on=[:site, :variable], renamecols="" => "_micropoint")
         filter!(r -> isfinite(r.rmse) && isfinite(r.rmse_micropoint), both)
         println("\n" * "="^72)
         println("Microclimate.jl vs micropoint — $(length(unique(both.site))) site(s)")
@@ -105,9 +110,9 @@ if nrow(all_stats) > 0
             @printf("  %-32s  %5d   %10.3f / %-10.3f              %+8.3f / %-+8.3f              %s\n", rows.variable[1], nrow(rows),
                 mean(rows.rmse), mean(rows.rmse_micropoint), mean(rows.bias), mean(rows.bias_micropoint), rows.units[1])
         end
-        times = unique(select(both, :site, :solve_time, :solve_time_micropoint))
-        @printf("\nMean solve time per site: Microclimate.jl %.1f s, micropoint %.1f s\n", mean(times.solve_time), mean(times.solve_time_micropoint))
     end
+    benchmark === nothing || @printf("\n%s solve time, each model alone: Microclimate.jl %.1f s, micropoint %.1f s\n",
+        benchmark_site, julia_time, micropoint_time)
     isempty(failures) || println("\nFailed:")
     for (s, e) in failures
         println("  $s: ", first(split(e, '\n')))

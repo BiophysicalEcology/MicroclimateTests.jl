@@ -19,7 +19,7 @@ julia --project compare_runs.jl <old> <new>   # per variable, sites better, the 
 
 ## micropoint
 
-With `OZFLUX_MICROPOINT=true`, `comparison.jl` also runs [micropoint](https://github.com/ilyamaclean/micropoint)'s vegetated `RunModelFull` at every site, on the same tower forcing, canopy and soil, through `run_micropoint.R` (install it with `../../micropoint/install_micropoint.R`). micropoint is scored against the same observations with the same variable names, into `micropoint_stats.csv`, and the summary compares the two models over the sites and variables both have. micropoint's output stops at the canopy top, so heights above it and the surface fluxes are Microclimate.jl only. Solve times exclude compilation.
+With `OZFLUX_MICROPOINT=true`, `comparison.jl` also runs [micropoint](https://github.com/ilyamaclean/micropoint)'s vegetated `RunModelFull` at every site, on the same tower forcing, canopy and soil, through `run_micropoint.R` (install it with `../../micropoint/install_micropoint.R`). micropoint is scored against the same observations with the same variable names, into `micropoint_stats.csv`, and the summary compares the two models over the sites and variables both have. micropoint's output stops at the canopy top, so heights above it and the surface fluxes are Microclimate.jl only. Speed is measured at one site (`benchmark_site` in `config.jl`), after the others finish: Microclimate.jl's compiled solve, then micropoint's run, each alone on the machine.
 
 ## Folders
 

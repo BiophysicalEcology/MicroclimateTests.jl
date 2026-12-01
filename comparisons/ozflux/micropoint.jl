@@ -185,7 +185,7 @@ function report_micropoint_results(result, micropoint)
             pearson_correlation=s.pearson_correlation, rmse=s.rmse, normalized_rmse=s.normalized_rmse, bias=s.bias,
             normalized_bias=s.normalized_bias, std_ratio=s.std_ratio, daily_range_ratio=s.daily_range_ratio,
             daily_phase_shift=s.daily_phase_shift, annual_phase_shift=s.annual_phase_shift,
-            wetting_ratio=s.wetting_ratio, drying_ratio=s.drying_ratio, n=s.n, solve_time=micropoint.solve_time))
+            wetting_ratio=s.wetting_ratio, drying_ratio=s.drying_ratio, n=s.n))
         return nothing
     end
 
