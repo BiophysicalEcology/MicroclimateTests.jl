@@ -64,8 +64,8 @@ outputs_dir = get(ENV, "OZFLUX_OUTPUTS_DIR", joinpath(@__DIR__, "outputs", "defa
 compare_micropoint = get(ENV, "OZFLUX_MICROPOINT", "false") == "true"
 # The site both models' speed is measured at, each alone
 benchmark_site = "Whroo"
-# Litter: "site" (settings/sites.toml's) or "none"
-litter_choice = get(ENV, "OZFLUX_LITTER", "site")
+# Litter: "site" (settings/sites.toml's) or "none"; always none beside micropoint, which has none
+litter_choice = compare_micropoint ? "none" : get(ENV, "OZFLUX_LITTER", "site")
 # Litter moisture: "dry" (DryLitter) or "wet" (WetLitter)
 litter_moisture_choice = get(ENV, "OZFLUX_LITTER_MOISTURE", "dry")
 figure_format = "png"
