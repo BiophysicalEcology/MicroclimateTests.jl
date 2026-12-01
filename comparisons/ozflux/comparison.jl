@@ -1,104 +1,120 @@
-# comparison.jl
-#
-# Batch entry point: runs the canopy model against every requested
-# (site, years) combination, writes stats+plots per site-year (report.jl),
-# and prints a cross-site summary. All model setup and per-site logic lives
-# in pipeline.jl/report.jl (shared with single_site.jl) and config.jl.
-#
-# Usage:
-#   julia comparison.jl              ← runs SITE_YEARS defined below
-#   include("comparison.jl")         ← from a Julia REPL
+# Entry point: runs every site on tower forcing over its run years, writes all_stats.csv and prints a cross-site summary;
+# with OZFLUX_MICROPOINT=true also runs micropoint at every site, writes micropoint_stats.csv and compares the two
 
-using Microclimate, MicroclimateMapper, Unitful, FluidProperties, SolarRadiation
+using Microclimate, Unitful, FluidProperties, SolarRadiation, OrdinaryDiffEqSDIRK
 using CSV, DataFrames, Dates, Statistics, Printf, Plots
-using Rasters, NCDatasets, RasterDataSources, PointDataSources
-using Rasters.Extents: Extent
-using GeoInterface: Wrappers as GIW
+using Rasters, ArchGDAL, NCDatasets, RasterDataSources
 using Serialization
 
-include("config.jl")
-include("utils.jl")
-include("pipeline.jl")
-include("report.jl")
+include("ozflux.jl")
 
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  RUN CONFIGURATION                                                       ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
-
-# Each entry: site name => one or more year-groups to run separately (each
-# group becomes one MicroProblem run + one report). :all_years runs every
-# available year for that site as a single combined run.
-const SITE_YEARS = Dict(
-    "CapeTribulation"    => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["CapeTribulation"]],
-    "Calperum"           => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["Calperum"]],
-    "Whroo"              => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["Whroo"]],
-    "Wallaby"            => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["Wallaby"]],
-    "GWW"                => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["GWW"]],
-    "Longreach"          => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["Longreach"]],
-    "TiTreeEast"         => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["TiTreeEast"]],
-    "AliceSpringsMulga"  => [[y] for y in discover_site_years(OZFLUX_DATA_DIR)["AliceSpringsMulga"]],
-)
-
-# Which forcing mode(s) to run per site-year -- :tower and :silo together
-# gives the gridded-vs-point-observed comparison directly; :gapfilled runs a
-# third, SILO-gap-filled tower series. Each mode adds a full solve per
-# site-year (SILO/gapfilled also mean a live weather fetch, cached to disk).
-const FORCING_MODES = [:tower]  # any of :tower, :silo, :gapfilled
-
-# canopy_mode(s) to run alongside each forcing mode -- :full (MultilayerCanopy)
-# vs :legacy (NoCanopy + shade/wind/horizon approximation, see pipeline.jl) to
-# quantify what the full canopy model buys. :legacy only applies to
-# :tower/:gapfilled (not wired up for :silo).
-const CANOPY_MODES = [:full]  # any of :full, :legacy
-
-plot_start = nothing
-plot_end   = nothing
-plot_forcing = true  # false: skip the Ta/RH/Ws/Fsd/Fld/Precip forcing-sanity plots (every site-year, so this adds up in a batch run)
-plot_variable = nothing  # nothing plots every variable; or a short key ("Fh", "Ts", "Ta_HMP_2m", ...) -- stats are still computed for all either way
-
-# ╔══════════════════════════════════════════════════════════════════════════╗
-# ║  MAIN LOOP                                                               ║
-# ╚══════════════════════════════════════════════════════════════════════════╝
-
-_run_site(mode, site_name, years, canopy_mode) =
-    mode == :silo       ? run_site_silo(site_name, years) :
-    mode == :gapfilled  ? run_site_gapfilled(site_name, years; canopy_mode) :
-    run_site(site_name, years; canopy_mode)
+sites = filter(!excluded, sort(collect(keys(discover_site_years(OZFLUX_DATA_DIR)))))
+# Per-site plots, slow over every site
+make_plots = false
+plot_forcing = false
+plot_variable = nothing
+# Report on the saved results (save_site_result) instead of solving
+rescore = get(ENV, "MICROCLIMATETESTS_RESCORE", "false") == "true"
 
 all_stats = DataFrame()
-runs = [(site, years) for (site, year_groups) in SITE_YEARS for years in year_groups
-        if haskey(SITE_LEAF_AREA_INDEX, site)]
-combos = [(mode, cm) for mode in FORCING_MODES for cm in (mode == :silo ? [:full] : CANOPY_MODES)]
-println("Running $(length(runs)) site-year(s) x $(length(combos)) mode combo(s).")
+failures = Tuple{String,String}[]
+function fail!(site_name, err)
+    push!(failures, (site_name, sprint(showerror, err)))
+    @warn "Site $site_name failed" exception=err
+end
 
-for (site_name, years) in runs, (mode, canopy_mode) in combos
+# Prepare serially (NetCDF and the caches aren't thread-safe), solve on every thread, report serially
+prepared = []
+for site_name in sites
     try
-        result = _run_site(mode, site_name, years, canopy_mode)
-        stats = report_site_results(result, result.output; plot_start, plot_end,
-            make_plots=save_outputs, display_plots=false, source="$(mode)_$(canopy_mode)", plot_forcing, plot_variable)
-        append!(all_stats, stats)
+        push!(prepared, rescore ? prepare_saved_site(site_name, run_years(site_name), "tower") :
+            announce_and_prepare_site(site_name, run_years(site_name)))
     catch err
-        @warn "Site $site_name years=$years mode=$mode canopy_mode=$canopy_mode failed: $err"
+        fail!(site_name, err)
+    end
+end
+results = Vector{Any}(undef, length(prepared))
+micropoint_results = Vector{Any}(nothing, length(prepared))
+if rescore
+    results .= prepared
+else
+    println("\nSolving $(length(prepared)) sites on $(Threads.nthreads()) threads...")
+    Threads.@threads :dynamic for i in eachindex(prepared)
+        results[i] = try
+            solve_site(prepared[i])
+        catch err
+            err
+        end
+        compare_micropoint && !(results[i] isa Exception) || continue
+        micropoint_results[i] = try
+            run_micropoint(results[i])
+        catch err
+            err
+        end
     end
 end
 
-# ── Cross-site/year summary (kept per forcing source) ───────────────────────
+# Speed: one site's compiled Microclimate.jl solve and its micropoint run, each alone on the machine
+benchmark = compare_micropoint && !rescore ? findfirst(r -> !(r isa Exception) && r.site_name == benchmark_site, results) : nothing
+if benchmark !== nothing
+    julia_time = @elapsed Microclimate.solve(results[benchmark].problem)
+    micropoint_time = run_micropoint(results[benchmark]).solve_time
+end
+micropoint_stats = DataFrame()
+for (prep, result, micropoint) in zip(prepared, results, micropoint_results)
+    if result isa Exception
+        fail!(prep.site_name, result)
+        continue
+    end
+    rescore || save_site_result(result, "tower")
+    try
+        stats = report_site_results(result, result.output; make_plots, display_plots=false, plot_forcing, plot_variable)
+        stats.solve_time .= result.solve_time
+        append!(all_stats, stats; cols=:union)
+    catch err
+        fail!(prep.site_name, err)
+    end
+    micropoint === nothing && continue
+    try
+        micropoint isa Exception && throw(micropoint)
+        append!(micropoint_stats, report_micropoint_results(result, micropoint); cols=:union)
+    catch err
+        fail!("$(prep.site_name) micropoint", err)
+    end
+end
+mkpath(outputs_dir)
+CSV.write(joinpath(outputs_dir, "all_stats.csv"), all_stats)
+nrow(micropoint_stats) > 0 && CSV.write(joinpath(outputs_dir, "micropoint_stats.csv"), micropoint_stats)
+
+# ── Cross-site summary: mean bias and RMSE of each variable over the sites measuring it ──
 if nrow(all_stats) > 0
     println("\n" * "="^72)
-    println("SUMMARY — $(length(runs)) site-year(s)")
+    println("SUMMARY — $(length(unique(all_stats.site))) site(s) run, $(length(failures)) failed")
     println("="^72)
-    for source in unique(all_stats.source), kind in unique(all_stats.kind)
-        sub = filter(r -> r.source == source && r.kind == kind, all_stats)
-        nrow(sub) == 0 && continue
-        println("\n$kind (forcing=$source):")
-        println(rpad("Variable", 30) * "  mean r    mean RMSE   mean bias      n")
-        println("-"^72)
-        for v in unique(sub.variable)
-            rows = filter(r -> r.variable == v, sub)
-            valid = filter(r -> isfinite(r.r), rows)
-            isempty(valid) && continue
-            @printf("  %-28s  %+.3f    %8.4g    %+7.4g   %5d\n", v,
-                mean(valid.r), mean(valid.rmse), mean(valid.bias), sum(valid.n))
+    sub = filter(r -> isfinite(r.rmse), all_stats)
+    println(rpad("Variable", 34) * "  sites   bias / RMSE    units")
+    for v in unique(sub.variable)
+        rows = filter(r -> r.variable == v, sub)
+        @printf("  %-32s  %5d   %+8.3f / %7.3f  %s\n", v, nrow(rows), mean(rows.bias), mean(rows.rmse), only(unique(rows.units)))
+    end
+    # Microclimate.jl and micropoint over the sites and variables both have
+    if nrow(micropoint_stats) > 0
+        both = innerjoin(select(all_stats, :site, :variable, :units, :rmse, :bias),
+            select(micropoint_stats, :site, :variable, :rmse, :bias); on=[:site, :variable], renamecols="" => "_micropoint")
+        filter!(r -> isfinite(r.rmse) && isfinite(r.rmse_micropoint), both)
+        println("\n" * "="^72)
+        println("Microclimate.jl vs micropoint — $(length(unique(both.site))) site(s)")
+        println("="^72)
+        println(rpad("Variable", 34) * "  sites   RMSE Microclimate.jl / micropoint   bias Microclimate.jl / micropoint   units")
+        for rows in groupby(both, :variable; sort=false)
+            @printf("  %-32s  %5d   %10.3f / %-10.3f              %+8.3f / %-+8.3f              %s\n", rows.variable[1], nrow(rows),
+                mean(rows.rmse), mean(rows.rmse_micropoint), mean(rows.bias), mean(rows.bias_micropoint), rows.units[1])
         end
+    end
+    benchmark === nothing || @printf("\n%s solve time, each model alone: Microclimate.jl %.1f s, micropoint %.1f s\n",
+        benchmark_site, julia_time, micropoint_time)
+    isempty(failures) || println("\nFailed:")
+    for (s, e) in failures
+        println("  $s: ", first(split(e, '\n')))
     end
 end
