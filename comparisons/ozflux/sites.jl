@@ -19,11 +19,15 @@ site_canopy_height(site_name) = _parse_length_attr(site_attributes(site_name)["c
 # single height below the reference height and data in `years`, less the forcing and its backups, sonic
 # temperatures (virtual, not air, temperature) and data_corrections.jl's FaultySensor ones
 function discover_height_series(site_name, years, forcing, backups)
-    corrections = site_corrections(site_name)
-    codes = OZFLUX_QUANTITY_CODES
     forcing_names = Set(String[forcing.air_temperature, forcing.humidity, forcing.wind_speed,
         (String(n) for names in values(backups) for n in names)...])
-    NCDataset(ozflux_site_path(OZFLUX_DATA_DIR, site_name)) do ds
+    _height_series_in(ozflux_site_path(OZFLUX_DATA_DIR, site_name), years, site_corrections(site_name),
+        forcing_names, forcing.reference_height)
+end
+
+function _height_series_in(path, years, corrections, forcing_names, reference_height)
+    codes = OZFLUX_QUANTITY_CODES
+    NCDataset(path) do ds
         rows = findall(t -> Dates.year(t) in years, ds["time"][:])
         series = Tuple{Float64,String}[]
         for code in (codes.air_temperature, codes.wind_speed, codes.absolute_humidity)
@@ -33,7 +37,7 @@ function discover_height_series(site_name, years, forcing, backups)
             taken = Float64[]
             for name in candidates
                 heights = sensor_heights(ds, name)
-                length(heights) == 1 && only(heights) * u"m" < forcing.reference_height &&
+                length(heights) == 1 && only(heights) * u"m" < reference_height &&
                     !(only(heights) in taken) || continue
                 push!(taken, only(heights))
                 push!(series, (only(heights), name))
@@ -41,6 +45,27 @@ function discover_height_series(site_name, years, forcing, backups)
         end
         sort(series)
     end
+end
+
+# The per-year OzFlux file of each run year (<profile_files>_<year>_L3.nc, the older OzFlux
+# release), which keep the individual profile sensors the whole-record files fold into one
+# composite; nothing unless every year has one
+function yearly_profile_paths(site_name, years)
+    paths = [joinpath(OZFLUX_DATA_DIR, "$(profile_files(site_name))_$(y)_L3.nc") for y in years]
+    return all(isfile, paths) ? paths : nothing
+end
+
+# (height_m, name) of the profile sensors in the run years' per-year files (yearly_profile_paths)
+# at heights and quantities `height_series` lacks
+function discover_yearly_profile_series(site_name, years, reference_height, height_series)
+    paths = yearly_profile_paths(site_name, years)
+    paths === nothing && return Tuple{Float64,String}[]
+    have = Set((h, _height_field(name)) for (h, name) in height_series)
+    corrections = site_corrections(site_name)
+    # Sensors in every year's file
+    series = reduce(intersect, [_height_series_in(path, [y], corrections, Set{String}(), reference_height)
+        for (path, y) in zip(paths, years)])
+    return sort(filter(((h, name),) -> !((h, _height_field(name)) in have), series))
 end
 
 # Whether a site's `soil` description names a peat: "peat", or the Australian Soil
@@ -62,8 +87,10 @@ site_utc_offset(site_name) =
 # The file's record interval
 site_time_step(site_name) = Minute(parse(Int, site_attributes(site_name)["time_step"]))
 
-# Run years from FIRST_MODIS_YEAR: the whole year with the most good forcing and soil temperature records (latest on ties), else every year recorded
+# Run years: settings/sites.toml's run_years, else from FIRST_MODIS_YEAR the whole year with the most good forcing and soil temperature records (latest on ties), else every year recorded
 function run_years(site_name)
+    chosen = site_setting(site_name, "run_years")
+    chosen === nothing || return Int.(chosen)
     step = site_time_step(site_name)
     NCDataset(ozflux_site_path(OZFLUX_DATA_DIR, site_name)) do ds
         times = ds["time"][:]
@@ -157,6 +184,8 @@ end
 
 # Stack LitterLayer takes cover_fraction, not area_per_mass/unevenness: the cover is the reference's
 # 1 - gap fraction, gap = exp(-τ) (unevenness 0) or (1 + unevenness·τ)^(-1/unevenness), τ = area_per_mass·dry_mass
+site_snow(site_name) = site_setting(site_name, "snow") === true ? snow_model_choice : NoSnow()
+
 function site_litter(site_name)
     litter_choice == "none" && return Microclimate.NoLitter()
     settings = site_setting(site_name, "litter")

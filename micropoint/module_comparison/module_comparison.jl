@@ -8,7 +8,7 @@
 #   cd c:/git/BiophysicalEcologyEnv
 #   julia --project=. c:/git/MicroclimateTests.jl/micropoint/module_comparison/module_comparison.jl
 
-using Microclimate, Unitful, Statistics, Printf, CSV, DataFrames, Plots
+using Microclimate, Unitful, Statistics, Printf, CSV, DataFrames, Plots, Roots
 
 gr()
 outdir = joinpath(@__DIR__, "outputs")
@@ -40,9 +40,11 @@ diffuse1 = inp1.difrad * 1.0u"W/m^2"
 
 sw_model = TwoStreamRadiation(; leaf_reflectance=vegp.lref, leaf_transmittance=vegp.ltra)
 sw_buf = Microclimate.allocate_shortwave(sw_model, canopy_height1, plant_area_index1, n1, vegp.x)
+bare_ground(albedo; wetness=0.0) = Microclimate.Ground(; soil_albedo=albedo, soil_emissivity=0.97,
+    soil_wetness=wetness, litter=NoLitter(), snow_covered=false)
 Microclimate.canopy_shortwave!(sw_buf, sw_model, plant_area_index1;
     zenith_angle=zenith_angle1, direct_horizontal_irradiance=direct1, diffuse_horizontal_irradiance=diffuse1,
-    ground_reflectance=groundp.gref)
+    ground=bare_ground(groundp.gref))
 
 jl_Rdirdown = reverse(ustrip.(u"W/m^2", sw_buf.downward_direct_shortwave))  # -> bottom-to-top, matching R
 jl_Rdifdown = reverse(ustrip.(u"W/m^2", sw_buf.downward_diffuse_shortwave))
@@ -80,17 +82,14 @@ leaf_temperature2 = u"K".(reverse(d2.tleaf) .* u"°C")
 ground_temperature2 = u"K"(15.0u"°C")
 
 #lw_model = LayeredLongwaveExchange()
-lw_model = AllPairsLongwaveExchange() # micropoint version
+lw_model = BlackBodyLongwaveExchange() # micropoint version
 #lw_model = LayeredRadiosityExchange()
 lw_buf = Microclimate.allocate_longwave(lw_model, plant_area_index2, n2, sw_buf.canopy_projection_ratio)
-site2 = Site(; latitude=0.0u"°", longitude=0.0u"°", elevation=0.0u"m", slope=0.0u"°", aspect=0.0u"°",
-    horizon_angles=fill(0.0u"°", 24), sky_view_fraction=1.0, albedo=0.15, roughness_height=0.01u"m",
-    atmospheric_pressure=101325.0u"Pa")
-env2 = (; atmospheric_pressure=101325.0u"Pa", reference_humidity=0.7, reference_temperature=288.15u"K",
-    cloud_emissivity=1.0, cloud_cover=0.5, shade=0.0, surface_emissivity=0.97, longwave_radiation=300.0u"W/m^2")
+# ground emits and reflects (1 - emissivity); micropoint's ground only emits
+ground_surface2 = Microclimate.GroundSurface(; temperature=ground_temperature2, longwave_reflectance=1 - 0.97,
+    emitted_longwave=0.97 * Microclimate.σ * ground_temperature2^4, reflectance=0.15, vapor_density=0.0u"kg/m^3")
 Microclimate.canopy_longwave!(lw_buf, lw_model, 0.97;
-    leaf_temperature=leaf_temperature2, ground_temperature=ground_temperature2, ground_emissivity=0.97,
-    site=site2, environment_instant=env2)
+    leaf_temperature=leaf_temperature2, ground=ground_surface2, incoming_longwave=300.0u"W/m^2")  # R lwdown = 300
 
 jl_Rlwdown = reverse(ustrip.(u"W/m^2", lw_buf.boundary_downward_longwave[1:n2]))
 jl_Rlwup   = reverse(ustrip.(u"W/m^2", lw_buf.boundary_upward_longwave[1:n2]))
@@ -160,10 +159,12 @@ for i in 1:n4
     stomatal_conductance_i = LeafEvaporationParameters(;
         abaxial_vapour_conductance=d4.gs[i] * 1.0u"mol/m^2/s", adaxial_vapour_conductance=0.0u"mol/m^2/s",
         cuticular_conductance=0.0u"mol/m^2/s")
-    solved = Microclimate.leaf_temperature(RootFindLeafTemperature(), absorbed_radiation_i, air_temperature4[i],
-        relative_humidity4[i], wind_speed_i, atmospheric_pressure4, 0.97, stomatal_conductance_i,
-        leaf_water_potential4, body4; leaf_area=1.0u"m^2", leaf_temperature_guess=air_temperature4[i])
-    jl_tleaf4[i] = ustrip(u"°C", solved)
+    air_vapor_density_i = Microclimate.wet_air_properties(air_temperature4[i], relative_humidity4[i], atmospheric_pressure4).vapour_density
+    net_heat(T) = ustrip(u"W", Microclimate.leaf_heat_balance(T * u"K", absorbed_radiation_i, air_temperature4[i],
+        air_vapor_density_i, wind_speed_i, atmospheric_pressure4, 0.97, stomatal_conductance_i,
+        leaf_water_potential4, body4, 1.0u"m^2").net_heat_flow)
+    T_air_i = ustrip(u"K", air_temperature4[i])
+    jl_tleaf4[i] = ustrip(u"°C", find_zero(net_heat, (T_air_i - 30, T_air_i + 30), Bisection()) * u"K")
 end
 
 println("  " * rpad("tleaf", 12) * fmt(compute_stats(d4.tleaf, jl_tleaf4)))
@@ -197,43 +198,39 @@ model5 = MultilayerCanopy(;
     canopy_height=canopy_height5, plant_area_index=plant_area_index5,
     shortwave_model=TwoStreamRadiation(; leaf_reflectance=0.4, leaf_transmittance=0.2),
     leaf_parameters=LeafParameters(; leaf_length=0.15u"m", leaf_width=0.07u"m", leaf_emissivity=0.97, canopy_projection_ratio=1.6),
-    leaf_temperature_solver=RootFindLeafTemperature(),
-    longwave_model = AllPairsLongwaveExchange(),
-    air_profile_model=RaupachLTheoryAirProfile(; far_field_mode=Val(:bulk)),  # R's temp_below/relhum_below are Raupach LNF, not K-theory
-    convergence_model=PicardCanopyConvergence(;
-        convergence=IterationToleranceConvergence(; tolerance=0.01u"K", max_iterations_per_day=200)),
+    longwave_model=BlackBodyLongwaveExchange(),
+    air_profile_model=RaupachLTheoryAirProfile(; formulation=BulkRaupachFormulation()),  # R's temp_below/relhum_below are Raupach LNF, not K-theory
+    convergence_model=AndersonCanopyConvergence(; air_temperature_tolerance=0.01u"K", maxiters=200),
 )
-buffers5 = Microclimate.allocate_canopy(model5, heights5, boundary_layer_model5)
+buffers5 = Microclimate.allocate_canopy(model5, heights5, boundary_layer_model5;
+    ground_roughness_length=0.004u"m", vapour_pressure_equation=Microclimate.GoffGratch(), soil_hydraulic_model=nothing)
 
 site5 = Site(; latitude=49.96807u"°", longitude=-5.215668u"°", elevation=0.0u"m", slope=0.0u"°", aspect=0.0u"°",
-    horizon_angles=fill(0.0u"°", 24), sky_view_fraction=1.0, albedo=0.15, roughness_height=0.004u"m",
-    atmospheric_pressure=101.399u"kPa" |> p -> uconvert(u"Pa", p))
+    horizon_angles=fill(0.0u"°", 24), sky_view_fraction=1.0)
 environment_instant5 = (;
-    atmospheric_pressure=site5.atmospheric_pressure, reference_temperature=u"K"(25.684u"°C"),
+    atmospheric_pressure=uconvert(u"Pa", 101.399u"kPa"), reference_temperature=u"K"(25.684u"°C"),
     reference_wind_speed=1.431u"m/s", reference_humidity=0.5372, zenith_angle=30.0u"°",
     cloud_emissivity=1.0, cloud_cover=0.2, surface_emissivity=0.97, shade=0.0,
-    longwave_radiation=414.7725u"W/m^2",
+    longwave_radiation=414.7725u"W/m^2", ground_roughness_length=0.004u"m",
 )
 inputs5 = Microclimate.CanopyEnergyBalanceInputs(model5;
-    site=site5, environment_instant=environment_instant5, zenith_angle=30.0u"°",
+    environment_instant=environment_instant5, zenith_angle=30.0u"°",
     direct_horizontal_irradiance=(839.008 - 223.0) * 1.0u"W/m^2", diffuse_horizontal_irradiance=223.0u"W/m^2",
-    ground_reflectance=0.15, ground_temperature=u"K"(22.0u"°C"), ground_emissivity=0.97,
-    ground_relative_humidity=0.87, canopy_source_temperature=u"K"(25.684u"°C"),
+    ground=bare_ground(0.15; wetness=0.87),  # approximates R's soilrh = 87
+    ground_temperature=u"K"(22.0u"°C"), canopy_source_temperature=u"K"(25.684u"°C"),
 )
-result5 = Microclimate.canopy_energy_balance!(buffers5, model5, boundary_layer_model5, inputs5)
-println("Julia Picard iterations: ", result5.iterations, "  (R Aitken iterations: see run_micropoint.R output)")
+result5 = Microclimate.canopy_energy_balance!(buffers5, model5, boundary_layer_model5, inputs5; site=site5)
+println("Julia Anderson iterations: ", result5.iterations, "  (R Aitken iterations: see run_micropoint.R output)")
 
 # Boundary conditions feeding Raupach -- compare directly against R's own
 # solve_wholecanopy output (05_wholecanopy.csv: uf, th, TL) to check whether
 # the section-5 divergence is upstream of canopy_air_profile! (a different
 # friction_velocity/canopy_top_air_temperature/T_L reaching Raupach) rather
 # than inside it.
-a1_raupach = model5.air_profile_model.canopy_top_velocity_std_factor
-γ_dyer = boundary_layer_model5.dyer_constant
+a1_raupach = model5.air_profile_model.canopy_top_velocity_standard_deviation_factor
 z_eval5 = max(canopy_height5 - result5.displacement_height, 1.0e-3u"m")
 Φ_h5 = isfinite(result5.obukhov_length) ?
-    Microclimate.calc_Φ_h(z_eval5, γ_dyer, result5.obukhov_length, boundary_layer_model5.stable_Φ_h_coefficient,
-        boundary_layer_model5.min_stable_Φ_h, boundary_layer_model5.max_stable_Φ_h) : 1.0
+    Microclimate.heat_gradient_stability_factor(boundary_layer_model5, uconvert(NoUnits, z_eval5 / result5.obukhov_length)) : 1.0
 a2_5 = Φ_h5 * boundary_layer_model5.karman_constant * (1.0 - result5.displacement_height / canopy_height5) / a1_raupach^2
 T_L_julia5 = a2_5 * canopy_height5 / result5.friction_velocity
 println("  Boundary state (Julia vs R):")

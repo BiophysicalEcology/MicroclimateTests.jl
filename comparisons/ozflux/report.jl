@@ -73,6 +73,18 @@ function _profile_series(output, heights, canopy_height, h_m, field, canopy)
     end
 end
 
+# Each sensor height's difference from the lowest sensor of the same quantity: the profile's shape
+# without its level. (label, model, obs) from (height_m, model, obs) of one quantity
+function profile_differences(field, entries)
+    length(entries) < 2 && return []
+    sorted = sort(entries; by=first)
+    h0, model0, obs0 = first(sorted)
+    difference(a, b) = [ismissing(x) || ismissing(y) ? missing : x - y for (x, y) in zip(a, b)]
+    return [("$field $(h) - $(h0) m", model .- model0, difference(obs, obs0)) for (h, model, obs) in sorted[2:end]]
+end
+# The height in a "<field> <height> m" label
+height_of(label) = parse(Float64, split(label)[end-1])
+
 # The model field a height series (discover_height_series) is compared with
 function _height_field(name)
     codes = OZFLUX_QUANTITY_CODES
@@ -104,7 +116,15 @@ end
 # MOST above -- see _profile_series) as a line, tower obs at each configured
 # sensor height (discover_height_series) as points. The sharpest available test
 # of whether the *shape* of the profile is right, not just an aggregate flux.
-function _profile_panel(prep, output, dt; field, units, convert, xlims=:auto)
+# micropoint's (load_micropoint) heights and values of `field` at hour `i`
+function _micropoint_profile(micropoint, field, i)
+    values = field == :air_temperature ? micropoint.air_temperature[i, :] :
+        field == :wind_speed ? micropoint.wind_speed[i, :] :
+        _ah_from_rh.(micropoint.relative_humidity[i, :] ./ 100, micropoint.air_temperature[i, :] .* u"°C")
+    return micropoint.heights_m, values
+end
+
+function _profile_panel(prep, output, dt; field, units, convert, xlims=:auto, micropoint=nothing)
     (; heights, resolved, hourly, height_series, t_model, depths) = prep
     canopy = prep.problem.model.canopy
     canopy_height = resolved.canopy_height
@@ -123,6 +143,10 @@ function _profile_panel(prep, output, dt; field, units, convert, xlims=:auto)
         marker=:circle, ms=3, markerstrokewidth=0,
         xlabel=units, ylabel="height (m)", title, titlefontsize=8, legend=false, xlims)
     hline!(p, [ustrip(u"m", canopy_height)]; label=nothing, color=:green, ls=:dash, lw=1)
+    if micropoint !== nothing
+        micropoint_heights, micropoint_vals = _micropoint_profile(micropoint, field, i)
+        plot!(p, micropoint_vals, micropoint_heights; label="micropoint", color=:dodgerblue, lw=1.5)
+    end
 
     row = findfirst(==(dt), hourly.DateTime)
     if row !== nothing
@@ -148,7 +172,7 @@ end
 # Common x-axis range across every panel in one plot_canopy_profiles grid
 # (model line + any obs scatter) -- panels default to independent auto-ranges
 # otherwise, making the shape across hours hard to compare by eye.
-function _shared_profile_xlims(prep, output, profile_times; field, convert)
+function _shared_profile_xlims(prep, output, profile_times; field, convert, micropoint=nothing)
     (; heights, resolved, hourly, height_series, t_model, depths) = prep
     canopy = prep.problem.model.canopy
     canopy_height = resolved.canopy_height
@@ -157,6 +181,7 @@ function _shared_profile_xlims(prep, output, profile_times; field, convert)
         i = findfirst(==(dt), t_model)
         i === nothing && continue
         append!(vals, Iterators.filter(isfinite, skipmissing(_vertical_profile(output, heights, canopy_height, i, field, canopy, convert))))
+        micropoint === nothing || append!(vals, filter(isfinite, last(_micropoint_profile(micropoint, field, i))))
         if field == :air_temperature
             v = convert(output.soil_temperature[i, argmin(ustrip.(u"m", depths))])
             isfinite(v) && push!(vals, v)
@@ -179,13 +204,14 @@ end
 # stacking every hour into a single column makes an unreadably tall, squashed
 # image), one panel per requested DateTime.
 function plot_canopy_profiles(prep, output, profile_times; field, units, convert,
-                               save_dir=nothing, tag="", display_plots=false)
-    xlims = _shared_profile_xlims(prep, output, profile_times; field, convert)
-    panels = [_profile_panel(prep, output, dt; field, units, convert, xlims) for dt in profile_times]
+                               save_dir=nothing, tag="", display_plots=false, micropoint=nothing)
+    xlims = _shared_profile_xlims(prep, output, profile_times; field, convert, micropoint)
+    panels = [_profile_panel(prep, output, dt; field, units, convert, xlims, micropoint) for dt in profile_times]
     ncols = min(4, length(panels))
     nrows = cld(length(panels), ncols)
+    colors = micropoint === nothing ? "model black, obs red" : "model black, micropoint blue, obs red"
     p = plot(panels...; layout=(nrows, ncols), size=(320 * ncols, 260 * nrows),
-        plot_title="$field profile — $(prep.site_name)")
+        plot_title="$field profile — $(prep.site_name) ($colors)")
     display_plots && display(p)
     if save_dir !== nothing
         mkpath(save_dir)
@@ -361,6 +387,42 @@ function plot_canopy_profiles_all(prep, output, profile_times; save_to_disk=save
     return nothing
 end
 
+# Up to `n` days with every profile sensor of one quantity (air temperature first) reporting all
+# 24 hours, spread from the coolest to the warmest by the lowest sensor's daily mean
+function profile_days(prep; n=3)
+    (; hourly, height_series) = prep
+    sensors(field) = [name for (_, name) in height_series if name in names(hourly) && _height_field(name) == field]
+    candidates = filter(c -> length(c) >= 2, collect(sensors.((:air_temperature, :wind_speed, :absolute_humidity))))
+    isempty(candidates) && return Date[]
+    columns = first(candidates)
+    day_of = Date.(hourly.DateTime)
+    rows_of = Dict(d => findall(==(d), day_of) for d in unique(day_of))
+    complete = sort([d for (d, rows) in rows_of if length(rows) == 24 && all(c -> !any(ismissing, hourly[rows, c]), columns)];
+        by=d -> mean(hourly[rows_of[d], first(columns)]))
+    isempty(complete) && return Date[]
+    return unique(complete[round.(Int, range(1, length(complete); length=min(n, length(complete))))])
+end
+
+# Vertical profiles of air temperature, wind speed and absolute humidity every 3 hours on each
+# profile_days day, for each quantity measured at two or more heights; micropoint (load_micropoint)
+# beside the model when given
+function plot_profile_days(prep, output; micropoint=nothing, hours=0:3:21, n_days=3,
+                           save_dir=joinpath(outputs_dir, "profiles_vertical"), display_plots=false)
+    (; hourly, height_series) = prep
+    output_ah = _with_absolute_humidity(output)
+    measured(field) = count(((_, name),) -> name in names(hourly) && _height_field(name) == field, height_series)
+    for day in profile_days(prep; n=n_days)
+        times = [DateTime(day) + Hour(h) for h in hours]
+        tag = "$(prep.site_name)_$(day)"
+        for (field, units, convert, out) in ((:air_temperature, "°C", t -> ustrip(u"°C", t), output),
+                (:wind_speed, "m/s", w -> ustrip(u"m/s", w), output), (:absolute_humidity, "g/m^3", identity, output_ah))
+            measured(field) >= 2 || continue
+            plot_canopy_profiles(prep, out, times; field, units, convert, save_dir, tag, display_plots, micropoint)
+        end
+    end
+    return nothing
+end
+
 # Top-of-canopy leaf temperature vs the local (same-layer) air temperature --
 # direct diagnostic for how far leaves run from air, independent of any tower
 # obs. Useful when tuning canopy_convergence_model_choice:
@@ -392,12 +454,14 @@ end
 # Obs-vs-model timeseries, one panel. `legend`/`title` exposed so grid
 # callers (_panel_grids!) can drop the per-panel legend (redundant across a
 # grid) and use a short per-panel label instead of a full one.
-function _timeseries_panel(t_model, model_vec, obs_vec; title, units, plot_start, plot_end, ylims=nothing, legend=:topleft)
+function _timeseries_panel(t_model, model_vec, obs_vec; title, units, plot_start, plot_end, ylims=nothing, legend=:topleft,
+    micropoint_vec=nothing)
     ps = isnothing(plot_start) ? t_model[1] : plot_start
     pe = isnothing(plot_end) ? t_model[end] : plot_end
     m = findall(t -> ps <= t <= pe, t_model)
     obs_f = Float64[ismissing(v) ? NaN : Float64(v) for v in obs_vec]
     p = plot(t_model[m], Float64.(model_vec[m]); label="model", color=:black, lw=1.2, title, ylabel=units, legend)
+    micropoint_vec === nothing || plot!(p, t_model[m], Float64.(micropoint_vec[m]); label="micropoint", color=:dodgerblue, lw=1, alpha=0.8)
     plot!(p, t_model[m], obs_f[m]; label="obs", color=:red, lw=1, alpha=0.8)
     ylims === nothing || ylims!(p, ylims)
     return p
@@ -405,22 +469,29 @@ end
 
 # Obs-vs-model 1:1 scatter with stats `s` (compute_stats) in the title, one panel.
 # `title_prefix` lets grid callers prepend a per-panel label (depth, height).
-function _scatter_panel(model_vec, obs_vec, s; units, ylims=nothing, title_prefix="")
-    pairs = [(Float64(o), Float64(mv)) for (o, mv) in zip(obs_vec, model_vec)
+function _scatter_panel(model_vec, obs_vec, s; units, ylims=nothing, title_prefix="",
+    micropoint_vec=nothing, micropoint_stats=nothing)
+    valid_pairs(vec) = [(Float64(o), Float64(mv)) for (o, mv) in zip(obs_vec, vec)
              if !ismissing(o) && isfinite(Float64(o)) && isfinite(Float64(mv))]
+    pairs = valid_pairs(model_vec)
     isempty(pairs) && return plot(; title="$(title_prefix)(no valid pairs)", titlefontsize=9, framestyle=:none)
     o = first.(pairs); mv = last.(pairs)
-    lo, hi = ylims === nothing ? extrema(vcat(o, mv)) : ylims
+    micropoint_pairs = micropoint_vec === nothing ? Tuple{Float64,Float64}[] : valid_pairs(micropoint_vec)
+    lo, hi = ylims === nothing ? extrema(vcat(o, mv, last.(micropoint_pairs))) : ylims
+    title = title_prefix * @sprintf("pearson correlation=%.3f  RMSE=%.3g\nbias=%+.3g  n=%d", s.pearson_correlation, s.rmse, s.bias, s.n)
+    micropoint_stats === nothing || (title *= @sprintf("\nmicropoint: r=%.3f  RMSE=%.3g  bias=%+.3g",
+        micropoint_stats.pearson_correlation, micropoint_stats.rmse, micropoint_stats.bias))
     p = scatter(o, mv; label=nothing, xlabel="obs ($units)", ylabel="model ($units)",
-        title=title_prefix * @sprintf("pearson correlation=%.3f  RMSE=%.3g\nbias=%+.3g  n=%d", s.pearson_correlation, s.rmse, s.bias, s.n),
-        titlefontsize=9, ms=2, alpha=0.35, xlims=(lo, hi), ylims=(lo, hi))
+        title, titlefontsize=9, ms=2, alpha=0.35, color=:black, xlims=(lo, hi), ylims=(lo, hi))
+    isempty(micropoint_pairs) || scatter!(p, first.(micropoint_pairs), last.(micropoint_pairs); label=nothing,
+        ms=2, alpha=0.35, color=:dodgerblue, markerstrokewidth=0)
     plot!(p, [lo, hi], [lo, hi]; label="1:1", color=:red, lw=1)
     return p
 end
 
 function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
                               make_plots=save_outputs, display_plots=false, source="tower", plot_forcing=true,
-                              plot_variable=nothing)
+                              plot_variable=nothing, micropoint=nothing)
     (; site_name, years, hourly, t_model, heights, depths, height_series, resolved) = prep
     canopy = prep.problem.model.canopy
     canopy_height = resolved.canopy_height
@@ -439,6 +510,7 @@ function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
     # Flu, Fn, Fh, Fe, Fg, Ts, Sws, or a height-series name like
     # "Ta_HMP_2m") -- stats are still computed/printed/recorded for all of
     # them regardless, only plot generation is restricted.
+    # `micropoint`: micropoint_series's Dict, label => series, drawn in blue beside the model
 
     # A group of same-`kind` variables as two panel grids -- one timeseries
     # grid, one scatter grid -- instead of one combined figure per variable
@@ -455,10 +527,14 @@ function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
             println(rpad(label, 32) * fmt_stat(s))
             record!(label, kind, units, s)
             make_plots && (plot_variable === nothing || plot_variable == key) || continue
+            micropoint_vec = micropoint === nothing ? nothing : get(micropoint, label, nothing)
+            micropoint_stats = micropoint_vec === nothing ? nothing : compute_stats(obs_vec, micropoint_vec, t_model, kind)
             push!(ts_panels, _timeseries_panel(t_model, model_vec, obs_vec; title=panel_title, units,
-                plot_start, plot_end, ylims, legend=false))
-            push!(sc_panels, _scatter_panel(model_vec, obs_vec, s; units, ylims, title_prefix="$panel_title\n"))
+                plot_start, plot_end, ylims, legend=false, micropoint_vec))
+            push!(sc_panels, _scatter_panel(model_vec, obs_vec, s; units, ylims, title_prefix="$panel_title\n",
+                micropoint_vec, micropoint_stats))
         end
+        colors = micropoint === nothing ? "model black, obs red" : "model black, micropoint blue, obs red"
         isempty(ts_panels) && return nothing
         ncols = min(4, length(ts_panels))
         nrows = cld(length(ts_panels), ncols)
@@ -469,8 +545,8 @@ function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
                             right_margin=4mm, top_margin=8mm, bottom_margin=10mm,
                             plot_titlefontsize=14,tickfontsize=8, guidefontsize=10, titlefontsize=10,
                          )
-        p_ts = plot(ts_panels...; common_kwargs..., size=ts_size, plot_title="$kind timeseries", xrotation=30,)
-        p_sc = plot(sc_panels...; common_kwargs..., size=scatter_size, plot_title="$kind scatter")
+        p_ts = plot(ts_panels...; common_kwargs..., size=ts_size, plot_title="$kind timeseries ($colors)", xrotation=30,)
+        p_sc = plot(sc_panels...; common_kwargs..., size=scatter_size, plot_title="$kind scatter ($colors)")
         display_plots && (display(p_ts); display(p_sc))
         if save_outputs
             mkpath(site_dir(kind))
@@ -531,25 +607,11 @@ function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
     make_plots && _plot_leaf_vs_air(heights, canopy_height, canopy, t_model, output; plot_start, plot_end,
         save_dir=(save_outputs ? site_dir("leaf_temperature") : nothing), tag, display_plots)
 
-    # ── Fh, Fe, Fg. Sign convention (leaf sensible/latent surface->atmosphere
-    # positive, Fg downward positive) confirmed against the tower convention
-    # directly -- no negation needed. NoCanopy has one bare surface, so
-    # profile.convective_heat_flux (atmosphere->surface positive, hence the
-    # sign flip) is its Fh. MultilayerCanopy doesn't model an
-    # exposed/gap ground fraction -- the whole ground surface exchanges with
-    # the atmosphere *through* the canopy air column (ground_heat_conductance,
-    # already reflected in canopy_sensible_heat_flux and the soil solve), not
-    # via a separate direct pathway. profile.convective_heat_flux for this
-    # canopy is profile_surface_temperature's top-leaf-temperature MOST
-    # profile (shapes the above-canopy air/wind profile continuously down to
-    # canopy top) -- a second, independent, leaf-driven flux estimate, not a
-    # ground term; subtracting it from canopy_sensible_heat_flux cancels two
-    # correlated leaf-driven quantities instead of adding a real ground
-    # contribution, so it's dropped here. ──────────────────────────────────
+    # Fh, Fe up, Fg down, as the tower; under a canopy, leaves plus ground
     fh = canopy isa NoCanopy ?
         -ustrip.(u"W/m^2", output.profile.convective_heat_flux) :
-        ustrip.(u"W/m^2", output.canopy.canopy_sensible_heat_flux)
-    fe = ustrip.(u"W/m^2", output.canopy.canopy_latent_heat_flux)
+        ustrip.(u"W/m^2", output.canopy.canopy_sensible_heat_flux .+ output.canopy.ground_sensible_heat_flux)
+    fe = ustrip.(u"W/m^2", output.canopy.canopy_latent_heat_flux .+ output.canopy.ground_latent_heat_flux)
     fg = ustrip.(u"W/m^2", output.ground_heat_flux)
     flux_vars = canopy isa NoCanopy ?
         (("sensible_heat_flux", fh, "Fh"), ("ground_heat_flux", fg, "Fg")) :
@@ -610,6 +672,11 @@ function report_site_results(prep, output; plot_start=nothing, plot_end=nothing,
     end
     for (field, vars) in pairs(profile_vars)
         _panel_grids!("profile_$field", vars)
+        # The profile's shape: each height less the lowest
+        units = isempty(vars) ? "" : vars[1][4]
+        differences = profile_differences(field, [(height_of(label), model_vec, obs_vec) for (label, model_vec, obs_vec) in vars])
+        _panel_grids!("profile_difference_$field", [(label, model_vec, obs_vec, units, label, label)
+            for (label, model_vec, obs_vec) in differences])
     end
 
     stats_df = DataFrame(site_rows)

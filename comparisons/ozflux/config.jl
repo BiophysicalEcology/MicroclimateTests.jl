@@ -43,6 +43,10 @@ roughness_sublayer_choice = Microclimate.CanopyTopMixingEnhancement(;
 ground_roughness_override = haskey(ENV, "OZFLUX_GROUND_ROUGHNESS") ? parse(Float64, ENV["OZFLUX_GROUND_ROUGHNESS"]) * u"m" : nothing
 # Soil nodes in m added to the grid, comma separated
 extra_soil_depths_m = parse.(Float64, filter(!isempty, split(get(ENV, "OZFLUX_EXTRA_SOIL_DEPTHS", ""), ",")))
+# Deepest soil node, in both models: a depth in m, or "damping" for soil_bottom_dampings of the
+# site's annual damping depth (at least 2 m). It holds the mean air temperature
+soil_bottom_choice = get(ENV, "OZFLUX_SOIL_BOTTOM", "2")
+soil_bottom_dampings = parse(Float64, get(ENV, "OZFLUX_SOIL_BOTTOM_DAMPINGS", "3"))
 # Longwave: "radiosity" (LayeredRadiosityExchange), "layered" (LayeredLongwaveExchange) or "black_body" (BlackBodyLongwaveExchange, as micropoint)
 longwave_model_choice = Dict("radiosity" => () -> LayeredRadiosityExchange(), "layered" => () -> LayeredLongwaveExchange(),
     "black_body" => () -> Microclimate.BlackBodyLongwaveExchange())[get(ENV, "OZFLUX_LONGWAVE", "radiosity")]()
@@ -62,11 +66,17 @@ save_outputs = true
 outputs_dir = get(ENV, "OZFLUX_OUTPUTS_DIR", joinpath(@__DIR__, "outputs", "default"))
 # Also run micropoint (R) at every site, on the same forcing, canopy and soil: "true" or "false"
 compare_micropoint = get(ENV, "OZFLUX_MICROPOINT", "false") == "true"
+# An earlier run's outputs folder to read micropoint's results from instead of running R
+micropoint_from = get(ENV, "OZFLUX_MICROPOINT_FROM", "")
 # The site both models' speed is measured at, each alone
 benchmark_site = "Whroo"
-# Litter: "site" (settings/sites.toml's) or "none"; always none beside micropoint, which has none
-litter_choice = compare_micropoint ? "none" : get(ENV, "OZFLUX_LITTER", "site")
+# Litter: "site" (settings/sites.toml's) or "none"; none beside micropoint, which has none, unless set
+litter_choice = get(ENV, "OZFLUX_LITTER", compare_micropoint ? "none" : "site")
+# Snow where sites.toml has snow = true; SCAN/SNOTEL's parameters
+snow_model_choice = SnowModel(; density_function=(0.5979, 0.2178, 0.001, 0.0038))
+# Forcing gaps longer than this (hours) from BARRA-R2, shorter interpolated
+max_interpolated_gap_hours = parse(Int, get(ENV, "OZFLUX_MAX_INTERPOLATED_GAP", "2"))
 # Litter moisture: "dry" (DryLitter) or "wet" (WetLitter)
-litter_moisture_choice = get(ENV, "OZFLUX_LITTER_MOISTURE", "dry")
+litter_moisture_choice = get(ENV, "OZFLUX_LITTER_MOISTURE", "wet")
 figure_format = "png"
 emissivity = 0.97

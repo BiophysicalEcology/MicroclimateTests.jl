@@ -22,6 +22,9 @@ ground_roughness_length = "0.004 m"
 #   soil_source               "horizons" (soil_horizons below) instead of the file's texture
 #   soil_horizons             measured horizons: bottom depths, bulk density, clay/silt/sand %
 #   forcing_backups           variables summed to stand in for a missing forcing sensor, calibrated by a linear fit where both report
+#   profile_files             name of the site's per-year files (<name>_<year>_L3.nc), whose profile sensors are compared against, when not the site's
+#   run_years                 years to run instead of the one with the most good records
+#   snow                      true to run the snow model (config.jl's snow_model_choice)
 
 # Vegetation type of each land-cover class (land_cover_classes.toml)
 [land_cover_vegetation]
@@ -49,7 +52,7 @@ dry_mass = "1.5 kg/m^2"
 thickness = "3.3 cm"
 area_per_mass = "4 m^2/kg"
 unevenness = 2.0
-albedo = 0.35
+albedo = 0.25
 # Geometric middle of SHAW's 1000-50,000 s/m (SHAW 3.0.3 manual, RESCOF); not measured for any litter
 element_vapor_resistance = "7000 s/m"
 
@@ -58,7 +61,7 @@ element_vapor_resistance = "7000 s/m"
 dry_mass = "0.2 kg/m^2"
 thickness = "2 cm"
 area_per_mass = "4 m^2/kg"
-albedo = 0.35
+albedo = 0.25
 element_vapor_resistance = "7000 s/m"
 
 # Grass leaves: guessed narrow blades, no data
@@ -80,6 +83,7 @@ land_cover_class = "OSH"
 
 # Pale sandy mallee soil, sparse cover
 [sites.CalperumChowilla]
+profile_files = "Calperum"
 albedo = 0.35
 stomatal_closure_potential = "-2500 J/kg"
 leaf = { leaf_length = "0.02 m", leaf_width = "0.005 m", canopy_projection_ratio = 0.0 }
@@ -103,10 +107,16 @@ land_cover_class = "GRA"
 # Not in the FLUXNET Shuttle snapshot; class from the file's vegetation attribute, "sparse eucalypt woodland"
 [sites.GreatWesternWoodlands]
 land_cover_class = "WSA"
+profile_files = "GWW"
 
 [sites.LongreachMitchellGrassRangeland]
+profile_files = "Longreach"
 stomatal_closure_potential = "-2500 J/kg"
 leaf = { leaf_length = "0.02 m", leaf_width = "0.005 m", canopy_projection_ratio = 0.0 }
+
+# Subalpine, seasonal snow
+[sites.SnowGum]
+snow = true
 
 # Sparse mulga/spinifex woodland, simple shrub and small-tree structure
 [sites.TiTreeEast]
@@ -114,13 +124,20 @@ pai_shape = "top_heavy"
 stomatal_closure_potential = "-2500 J/kg"
 leaf = { leaf_length = "0.02 m", leaf_width = "0.005 m" }
 
+# Montane, occasional snow
+[sites.Tumbarumba]
+snow = true
+
 # Mountain ash: sparse emergent crowns over a dense midstorey and understorey
 [sites.WallabyCreek]
 pai_shape = "bottom_heavy"
+profile_files = "Wallaby"
 
 # Box-ironbark crowns over very little understorey
 [sites.Whroo]
 pai_shape = "top_heavy"
+# A year of the per-year files' 1-36 m air temperature and wind profile (2012-2016)
+run_years = [2015]
 # 7.5YR 5/3 topsoil under its litter (Post et al. 2000's Munsell value relation)
 albedo = 0.23
 # TERN hemispheric photography, core 1-ha plot: 0.79 (Dec 2015) to 1.23 (Jun 2016)

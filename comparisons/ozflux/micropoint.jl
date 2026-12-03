@@ -69,20 +69,25 @@ function write_micropoint_inputs(result, outdir)
     # produces identical rows, so the interpolation is a no-op there.
     soil_profile = result.problem.model.soil.profile
     depths_m = ustrip.(u"m", result.depths)
-    totaldepth = 2.0
+    totaldepth = last(depths_m)  # micropoint's bottom at Microclimate.jl's deepest node
     nodes = findall(<=(totaldepth), depths_m)
     smax_profile = 1.0 .- ustrip.(u"Mg/m^3", soil_profile.bulk_density[nodes]) ./ ustrip.(u"Mg/m^3", soil_profile.mineral_density[nodes])
     b_profile = soil_profile.hydraulics.campbell_b_parameter[nodes]
-    psi_e_profile = abs.(ustrip.(u"J/kg", soil_profile.hydraulics.air_entry_water_potential[nodes])) ./ ustrip(u"m/s^2", Unitful.gn)
+    psi_e_profile = abs.(ustrip.(u"J/kg", soil_profile.hydraulics.air_entry_water_potential[nodes]))  # micropoint 0.2 takes J/kg
     ksat_profile = ustrip.(soil_profile.hydraulics.saturated_hydraulic_conductivity[nodes])
     rho_profile = ustrip.(u"kg/m^3", soil_profile.bulk_density[nodes])
+    root_profile = ustrip.(u"m/m^3", soil_profile.hydraulics.root_density[nodes])
+    per_node(x) = x isa AbstractVector ? x[nodes] : fill(x, length(nodes))
     CSV.write(joinpath(outdir, "soil_profile.csv"), DataFrame(
         depth_m = depths_m[nodes], smax = smax_profile, b = b_profile,
-        psi_e = psi_e_profile, ksat = ksat_profile, rho_kgm3 = rho_profile,
+        psi_e = psi_e_profile, ksat = ksat_profile, rho_kgm3 = rho_profile, root_density = root_profile,
+        # Solid thermal properties, which R turns into micropoint's quartz/mineral/organic fractions
+        mineral_conductivity = ustrip.(u"W/m/K", per_node(soil_profile.mineral_conductivity)),
+        de_vries_shape_factor = per_node(soil_profile.de_vries_shape_factor),
     ))
 
     # Julia's own initial soil state -- R interpolates this onto r_depth_m
-    # for SoilTempIni/ThetaIni on the first chunk, instead of RunModelFull's
+    # for SoilTempIni/ThetaIni at the start of the run, instead of RunModelFull's
     # generic auto-generated guess (a fixed depth-based formula unrelated to
     # the real observed initial conditions).
     initial_temp_C = ustrip.(u"°C", result.problem.inputs.initial_soil_temperature[nodes])
@@ -113,7 +118,10 @@ function write_micropoint_inputs(result, outdir)
         elev_m = [ustrip(u"m", result.problem.model.site.elevation)],
         zref = [ustrip(u"m", resolved.reference_height)],
         gref = [site_albedo(resolved.site_name)], groundem = [emissivity],
-        nlayers = [15], totaldepth = [2.0],  # package default/vignette value; higher nlayers NaN-cascaded (unfloored internal geometricCpp)
+        zm = [ustrip(u"m", first(result.problem.inputs.environment_daily.ground_roughness_length))],
+        # Moisture at which water recirculation sets in; R sets micropoint's clay fraction from it
+        return_flow_threshold = [soil_properties_model_choice.return_flow_threshold],
+        nlayers = [15], totaldepth = [totaldepth],  # nlayers: package default/vignette value; higher nlayers NaN-cascaded (unfloored internal geometricCpp)
         organic_cap = [false],
         soiltype = [soiltype], soil_override = [soil_override],
     )
@@ -126,7 +134,9 @@ function write_micropoint_inputs(result, outdir)
         leaf_reflectance = [shortwave_model.leaf_reflectance],
         leaf_transmittance = [shortwave_model.leaf_transmittance],
         leaf_angle_x = [leaf_parameters.canopy_projection_ratio],
-        leaf_water_storage_mm = [ustrip(u"kg/m^2", interception_model.leaf_water_storage_capacity)],
+        # NoInterception holds no water
+        leaf_water_storage_mm = [hasproperty(interception_model, :leaf_water_storage_capacity) ?
+            ustrip(u"kg/m^2", interception_model.leaf_water_storage_capacity) : 0.0],
     )
     CSV.write(joinpath(outdir, "canopy_params.csv"), canopy_params)
 
@@ -139,21 +149,39 @@ end
 # Runs micropoint on a solved site (solve_site): its hours × layers outputs, NaN where it failed,
 # its layer heights and soil depths, and the time RunModelFull took
 function run_micropoint(result)
-    dir = joinpath(outputs_dir, "micropoint", "$(result.site_name)_$(join(result.years, '-'))")
+    dir = micropoint_dir(result)
     write_micropoint_inputs(result, dir)
     open(joinpath(dir, "micropoint.log"), "w") do log
         run(pipeline(`Rscript $MICROPOINT_SCRIPT $dir`; stdout=log, stderr=log))
     end
+    micropoint = load_micropoint(result)
+    println("  $(result.site_name): micropoint solved in $(round(micropoint.solve_time, digits=1)) s")
+    return micropoint
+end
+
+micropoint_dir(result) = joinpath(isempty(micropoint_from) ? outputs_dir : micropoint_from, "micropoint",
+    "$(result.site_name)_$(join(result.years, '-'))")
+
+# A site's micropoint outputs as run_micropoint returns them, read from an earlier run's files without running R
+function load_micropoint(result)
+    dir = micropoint_dir(result)
     read_output(name) = Matrix{Float64}(coalesce.(Matrix(CSV.read(joinpath(dir, "veg_$name.csv"), DataFrame; missingstring="NA")), NaN))
+    read_vector(name) = Float64.(CSV.read(joinpath(dir, "veg_$name.csv"), DataFrame)[:, 1])
     solve_time = CSV.read(joinpath(dir, "veg_timing.csv"), DataFrame).elapsed_s[1]
-    println("  $(result.site_name): micropoint solved in $(round(solve_time, digits=1)) s")
+    # The air inside the canopy at its layer middles (z), then above it to the forcing height (za)
+    above = isfile(joinpath(dir, "veg_za.csv"))
+    air(inside, outside) = above ? hcat(read_output(inside), read_output(outside)) : read_output(inside)
+    heights_m = above ? vcat(read_vector("z"), read_vector("za")) : CSV.read(joinpath(dir, "canopy_layers.csv"), DataFrame).z_m
+    # Surface fluxes, from a micropoint that returns them (H, L and G in W/m^2); nothing otherwise
+    flux(name) = isfile(joinpath(dir, "veg_$name.csv")) ? read_vector(name) : nothing
     return (;
-        air_temperature = read_output("tair"), relative_humidity = read_output("relhum"), wind_speed = read_output("windspeed"),
+        sensible_heat_flux = flux("H"), latent_heat_flux = flux("L"), ground_heat_flux = flux("G"),
+        air_temperature = air("tair", "tair_above"), relative_humidity = air("relhum", "relhum_above"),
+        wind_speed = air("windspeed", "windspeed_above"),
         direct_down = read_output("Rdirdown"), diffuse_down = read_output("Rdifdown"), shortwave_up = read_output("Rswup"),
         longwave_down = read_output("Rlwdown"), longwave_up = read_output("Rlwup"),
         soil_temperature = read_output("tsoil"), soil_moisture = read_output("theta"),
-        heights_m = CSV.read(joinpath(dir, "canopy_layers.csv"), DataFrame).z_m,
-        depths_m = CSV.read(joinpath(dir, "soil_depths.csv"), DataFrame).depth_m,
+        heights_m, depths_m = CSV.read(joinpath(dir, "soil_depths.csv"), DataFrame).depth_m,
         solve_time,
     )
 end
@@ -172,13 +200,12 @@ end
 # moisture over each observed depth range, and the air at each sensor height inside the canopy
 # (micropoint's output stops at the canopy top)
 function report_micropoint_results(result, micropoint)
-    (; site_name, years, hourly, t_model, depths, height_series, resolved) = result
+    (; site_name, years, t_model) = result
     println("\n" * "="^72)
     println("Site $site_name  years=$years — micropoint vs observations")
     println("="^72)
     rows = NamedTuple[]
-    function score!(label, kind, units, model_vec, obs_vec)
-        obs_vec === nothing && return nothing
+    for (label, kind, units, model_vec, obs_vec) in micropoint_variables(result, micropoint)
         s = compute_stats(obs_vec, model_vec, t_model, kind)
         println(rpad(label, 32) * fmt_stat(s))
         push!(rows, (site=site_name, years=join(years, '-'), source="tower", variable=label, kind, units,
@@ -186,6 +213,20 @@ function report_micropoint_results(result, micropoint)
             normalized_bias=s.normalized_bias, std_ratio=s.std_ratio, daily_range_ratio=s.daily_range_ratio,
             daily_phase_shift=s.daily_phase_shift, annual_phase_shift=s.annual_phase_shift,
             wetting_ratio=s.wetting_ratio, drying_ratio=s.drying_ratio, n=s.n))
+    end
+    return DataFrame(rows)
+end
+
+# micropoint's series by variable label, for report_site_results to plot beside Microclimate.jl's
+micropoint_series(result, micropoint) =
+    Dict(label => model_vec for (label, _, _, model_vec, _) in micropoint_variables(result, micropoint))
+
+# (label, kind, units, micropoint series, observations) for every observed variable micropoint has
+function micropoint_variables(result, micropoint)
+    (; site_name, hourly, t_model, depths, height_series, resolved) = result
+    vars = []
+    function score!(label, kind, units, model_vec, obs_vec)
+        obs_vec === nothing || push!(vars, (label, kind, units, model_vec, obs_vec))
         return nothing
     end
 
@@ -195,6 +236,10 @@ function report_micropoint_results(result, micropoint)
     net = top(micropoint.direct_down) .+ top(micropoint.diffuse_down) .- shortwave_up .+ top(micropoint.longwave_down) .- longwave_up
     for (label, model_vec, column) in (("upward_shortwave", shortwave_up, "Fsu"), ("upward_longwave", longwave_up, "Flu"), ("net_radiation", net, "Fn"))
         score!(label, "radiation", "W/m^2", model_vec, _col(hourly, t_model, column))
+    end
+    for (label, column) in (("sensible_heat_flux", "Fh"), ("latent_heat_flux", "Fe"), ("ground_heat_flux", "Fg"))
+        model_vec = getproperty(micropoint, Symbol(label))
+        model_vec === nothing || score!(label, "flux", "W/m^2", model_vec, _col(hourly, t_model, column))
     end
 
     depths_m = ustrip.(u"m", depths)
@@ -209,15 +254,22 @@ function report_micropoint_results(result, micropoint)
         end
     end
 
+    # The air at each sensor height, inside the canopy and above it, and each height less the lowest
     absolute_humidity = _ah_from_rh.(micropoint.relative_humidity ./ 100, micropoint.air_temperature .* u"°C")
-    canopy_height_m = ustrip(u"m", resolved.canopy_height)
+    profiles = Dict(field => [] for field in (:air_temperature, :wind_speed, :absolute_humidity))
+    units_of = Dict(:air_temperature => "°C", :wind_speed => "m/s", :absolute_humidity => "g/m^3")
     for (height_m, name) in height_series
-        height_m <= canopy_height_m || continue
         field = _height_field(name)
-        matrix, units = field == :air_temperature ? (micropoint.air_temperature, "°C") :
-            field == :wind_speed ? (micropoint.wind_speed, "m/s") : (absolute_humidity, "g/m^3")
-        score!("$field $(height_m) m", "profile_$field", units, _column_at(matrix, micropoint.heights_m, height_m),
-            _col(hourly, t_model, name))
+        obs_vec = _col(hourly, t_model, name)
+        obs_vec === nothing && continue
+        matrix = field == :air_temperature ? micropoint.air_temperature :
+            field == :wind_speed ? micropoint.wind_speed : absolute_humidity
+        model_vec = _column_at(matrix, micropoint.heights_m, height_m)
+        score!("$field $(height_m) m", "profile_$field", units_of[field], model_vec, obs_vec)
+        push!(profiles[field], (height_m, model_vec, obs_vec))
     end
-    return DataFrame(rows)
+    for (field, entries) in profiles, (label, model_vec, obs_vec) in profile_differences(field, entries)
+        score!(label, "profile_difference_$field", units_of[field], model_vec, obs_vec)
+    end
+    return vars
 end

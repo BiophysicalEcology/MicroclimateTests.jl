@@ -20,7 +20,10 @@ function measures(name, code)
     parts = split(name, '_')
     lowercase(first(parts)) == lowercase(code) || return false
     length(parts) == 1 && return true
-    is_sensor = haskey(OZFLUX_INSTRUMENT_CODES, parts[2]) || all(isdigit, parts[2])
+    # An instrument, with or without its height (Ws_RMY2m_Av), a replicate number, or a height (AH_200cm)
+    height = r"\d+(\.\d+)?c?m$"
+    is_sensor = haskey(OZFLUX_INSTRUMENT_CODES, replace(parts[2], height => "")) || all(isdigit, parts[2]) ||
+        occursin(Regex("^" * height.pattern), parts[2])
     return is_sensor && !(last(parts) in OZFLUX_STATISTIC_SUFFIXES)
 end
 

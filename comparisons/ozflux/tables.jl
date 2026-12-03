@@ -68,6 +68,8 @@ site_albedo(site_name) = site_setting(site_name, "albedo")
 leaf_parameters(site_name) = LeafParameters(; site_setting(site_name, "leaf")...)
 pai_shape(site_name) = Symbol(site_setting(site_name, "pai_shape"))
 forcing_backups(site_name) = something(site_setting(site_name, "forcing_backups"), (;))
+# Name the site's per-year OzFlux files go by (<name>_<year>_L3.nc)
+profile_files(site_name) = something(site_setting(site_name, "profile_files"), site_name)
 soil_horizons(site_name) = site_setting(site_name, "soil_horizons")
 stomatal_closure_potential(site_name) = site_setting(site_name, "stomatal_closure_potential")
 soil_hydraulic_model(site_name) = Microclimate.example_soil_hydraulic_model(;
