@@ -17,7 +17,7 @@ statistic_suffixes = ["QCFlag", "Vr", "Sd"]
 best_year_variables = ["Ta", "Ws", "Fsd", "Fld", "Ts"]
 
 # Instruments whose air temperature is a sonic temperature, which reads warm in humid air
-sonic_temperature_codes = ["SONIC"]
+sonic_temperature_codes = ["SONIC", "CSAT"]
 
 [quantity_codes]
 air_temperature = "Ta"
@@ -37,6 +37,12 @@ IRGA = "infrared gas analyser"
 RMY = "propeller anemometer"
 HC2S3 = "temperature and humidity probe"
 WS4 = "two-dimensional sonic anemometer, wind only"
+# In the per-year files' profile sensors
+SENTRY = "cup anemometer"
+TC = "thermocouple"
+CSAT = "sonic anemometer"
+WXT520 = "weather transmitter"
+WINDSONIC = "two-dimensional sonic anemometer, wind only"
 
 # Standard-time UTC offset (minutes) of each file's time_zone attribute. OzFlux records local
 # standard time year-round, with no daylight saving jump.

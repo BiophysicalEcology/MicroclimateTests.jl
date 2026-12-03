@@ -4,13 +4,39 @@
 using Microclimate, Unitful, FluidProperties, SolarRadiation, OrdinaryDiffEqSDIRK
 using CSV, DataFrames, Dates, Statistics, Printf, Plots
 using Rasters, ArchGDAL, NCDatasets, RasterDataSources
-using Serialization
+using Serialization, Measures
+
+# ENV["OZFLUX_MICROPOINT"] = "true"
+# ENV["OZFLUX_SOIL_BOTTOM"] = "damping"
+# ENV["OZFLUX_OUTPUTS_DIR"] = "C:/git/MicroclimateTests.jl/comparisons/ozflux/outputs/bottom_damping3"
+# ENV["OZFLUX_LONGWAVE"] = "black_body"        # config.jl says this is micropoint's scheme
+# ENV["OZFLUX_GROUND_STABILITY"] = "obukhov"   # CanopyObukhovLength, documented as micropoint's approach
+# ENV["OZFLUX_AIR_PROFILE"] = "bulk"           # bulk Raupach, which your module_comparison.jl used to match micropoint
+# ENV["RASTERDATASOURCES_PATH"] = "c:/Spatial_Data/"
+
+# ENV["OZFLUX_MICROPOINT"] = "true"     # micropoint lines in the plots and stats...
+#ENV["OZFLUX_MICROPOINT_FROM"] = "C:/git/MicroclimateTests.jl/comparisons/ozflux/outputs/bottom_damping3"  # ...read from the matched run, not rerun
+# ENV["OZFLUX_LITTER"] = "site"
+# ENV["OZFLUX_SOIL_BOTTOM"] = "damping"
+# ENV["OZFLUX_OUTPUTS_DIR"] = "C:/git/MicroclimateTests.jl/comparisons/ozflux/outputs/gapfill_snow"
+# ENV["RASTERDATASOURCES_PATH"] = "c:/Spatial_Data/"
+# ENV["OZFLUX_GROUND_STABILITY"] = "obukhov"   # CanopyObukhovLength, documented as micropoint's approach
+
+# ENV["OZFLUX_MICROPOINT"] = "true"
+# ENV["OZFLUX_MICROPOINT_FROM"] = "C:/git/MicroclimateTests.jl/comparisons/ozflux/outputs/bottom_damping3"
+# ENV["OZFLUX_LITTER"] = "site"
+# ENV["OZFLUX_SOIL_BOTTOM"] = "damping"
+# ENV["OZFLUX_OUTPUTS_DIR"] = "C:/git/MicroclimateTests.jl/comparisons/ozflux/outputs/litter_damping3"
+# ENV["OZFLUX_LONGWAVE"] = "black_body"
+# ENV["OZFLUX_GROUND_STABILITY"] = "obukhov"
+# ENV["OZFLUX_AIR_PROFILE"] = "bulk"
+# ENV["RASTERDATASOURCES_PATH"] = "c:/Spatial_Data/"
 
 include("ozflux.jl")
 
 sites = filter(!excluded, sort(collect(keys(discover_site_years(OZFLUX_DATA_DIR)))))
 # Per-site plots, slow over every site
-make_plots = false
+make_plots = true
 plot_forcing = false
 plot_variable = nothing
 # Report on the saved results (save_site_result) instead of solving
@@ -37,6 +63,8 @@ results = Vector{Any}(undef, length(prepared))
 micropoint_results = Vector{Any}(nothing, length(prepared))
 if rescore
     results .= prepared
+    # micropoint's saved outputs, without running R
+    compare_micropoint && (micropoint_results .= [try load_micropoint(r) catch err; err end for r in prepared])
 else
     println("\nSolving $(length(prepared)) sites on $(Threads.nthreads()) threads...")
     Threads.@threads :dynamic for i in eachindex(prepared)
@@ -47,7 +75,7 @@ else
         end
         compare_micropoint && !(results[i] isa Exception) || continue
         micropoint_results[i] = try
-            run_micropoint(results[i])
+            isempty(micropoint_from) ? run_micropoint(results[i]) : load_micropoint(results[i])
         catch err
             err
         end
@@ -55,7 +83,7 @@ else
 end
 
 # Speed: one site's compiled Microclimate.jl solve and its micropoint run, each alone on the machine
-benchmark = compare_micropoint && !rescore ? findfirst(r -> !(r isa Exception) && r.site_name == benchmark_site, results) : nothing
+benchmark = compare_micropoint && !rescore && isempty(micropoint_from) ? findfirst(r -> !(r isa Exception) && r.site_name == benchmark_site, results) : nothing
 if benchmark !== nothing
     julia_time = @elapsed Microclimate.solve(results[benchmark].problem)
     micropoint_time = run_micropoint(results[benchmark]).solve_time
@@ -67,10 +95,17 @@ for (prep, result, micropoint) in zip(prepared, results, micropoint_results)
         continue
     end
     rescore || save_site_result(result, "tower")
+    # micropoint's series drawn beside the model, when it ran
+    series = micropoint === nothing || micropoint isa Exception ? nothing :
+        try micropoint_series(result, micropoint) catch; nothing end
     try
-        stats = report_site_results(result, result.output; make_plots, display_plots=false, plot_forcing, plot_variable)
+        stats = report_site_results(result, result.output; make_plots, display_plots=false, plot_forcing, plot_variable,
+            micropoint=series)
         stats.solve_time .= result.solve_time
         append!(all_stats, stats; cols=:union)
+        # Vertical profiles on a cool, a middling and a warm day, where two or more heights are measured
+        make_plots && plot_profile_days(result, result.output;
+            micropoint=(micropoint === nothing || micropoint isa Exception) ? nothing : micropoint)
     catch err
         fail!(prep.site_name, err)
     end
@@ -118,3 +153,13 @@ if nrow(all_stats) > 0
         println("  $s: ", first(split(e, '\n')))
     end
 end
+
+
+# benchmark_site = "AliceSpringsMulga"   # any site in results/ that solved
+# benchmark = findfirst(r -> !(r isa Exception) && r.site_name == benchmark_site, results)
+# julia_time = @elapsed Microclimate.solve(results[benchmark].problem)
+# micropoint_time = run_micropoint(results[benchmark]).solve_time
+# @printf("%s: Microclimate.jl %.1f s, micropoint %.1f s\n", benchmark_site, julia_time, micropoint_time)
+
+# PS C:\git> cd c:/git/BiophysicalEcologyEnv                                                                                   
+# PS C:\git\BiophysicalEcologyEnv> $env:GKSwstype = "100"; julia --project=. -t auto C:/git/MicroclimateTests.jl/comparisons/ozflux/benchmark_full.jl

@@ -167,6 +167,47 @@ function _fetch_soil_profile(site_name, latitude, longitude, depths)
     return soil_profile
 end
 
+# The site's annual damping depth, √(2κ/ω) (Hillel 1998, Environmental Soil Physics): κ, the
+# thermal diffusivity, averaged over the nodes from 0.5 m above the bottom node, at their
+# initial moisture and `temperature`
+function annual_damping_depth(soil, temperature, atmospheric_pressure)
+    (; depths, soil_profile, initial_soil_moisture) = soil
+    at(x, i) = x isa AbstractVector ? x[i] : x
+    water_heat_capacity = 1000.0u"kg/m^3" * 4184.0u"J/kg/K"
+    diffusivity = map(findall(d -> 0.5u"m" <= d < last(depths), depths)) do i
+        θ = initial_soil_moisture[i]
+        conductivity = Microclimate.soil_properties(soil_properties_model_choice; atmospheric_pressure,
+            soil_temperature=u"K"(temperature), soil_moisture=θ,
+            bulk_density=at(soil_profile.bulk_density, i), mineral_density=at(soil_profile.mineral_density, i),
+            mineral_conductivity=at(soil_profile.mineral_conductivity, i),
+            mineral_heat_capacity=at(soil_profile.mineral_heat_capacity, i),
+            de_vries_shape_factor=at(soil_profile.de_vries_shape_factor, i)).bulk_thermal_conductivity
+        heat_capacity = at(soil_profile.bulk_density, i) * at(soil_profile.mineral_heat_capacity, i) + θ * water_heat_capacity
+        uconvert(u"m^2/s", conductivity / heat_capacity)
+    end
+    return uconvert(u"m", sqrt(2 * mean(diffusivity) / (2π / 365.25u"d")))
+end
+
+# Deepest node from soil_bottom_choice: a depth in m, or soil_bottom_dampings annual damping
+# depths, never above the base grid's bottom
+function soil_bottom(soil, temperature, atmospheric_pressure)
+    soil_bottom_choice == "damping" || return parse(Float64, soil_bottom_choice) * u"m"
+    damping_depth = annual_damping_depth(soil, temperature, atmospheric_pressure)
+    println("  annual damping depth $(round(u"m", damping_depth; digits=2))")
+    return max(last(soil.depths), round(u"m", soil_bottom_dampings * damping_depth; digits=1))
+end
+
+# Nodes below `top` to `bottom`, each at most 1.5 times as deep as the one above
+function deep_soil_nodes(top, bottom)
+    nodes = typeof(top)[]
+    d = top
+    while d * 1.5 < bottom * 0.95
+        d *= 1.5
+        push!(nodes, d)
+    end
+    return push!(nodes, bottom)
+end
+
 # Fills `primary`'s missing hours from `backup`, mapped onto the primary
 # instrument by a least-squares line fitted on hours where both report.
 function _fill_from_backup(primary, backup)
@@ -183,14 +224,53 @@ end
 function _fill_forcing_from_backups(hourly, forcing, forcing_backups)
     for (quantity, backup_names) in pairs(forcing_backups)
         name = getproperty(forcing, quantity)
+        if !all(b -> b in names(hourly), backup_names)
+            println("  No $(join(backup_names, " + ")) in the file to fill $name from")
+            continue
+        end
         backup = sum(hourly[!, b] for b in backup_names)
         hourly[!, name] = _fill_from_backup(hourly[!, name], backup)
     end
     return hourly
 end
 
-# Gap-free hourly forcing from the columns forcing_selection.jl's forcing_sources chose
-# (tower sensors, or reanalysis), interpolated across gaps (fill_gaps)
+const BARRA_GAP_QUANTITIES = [:air_temperature, :absolute_humidity, :wind_speed,
+    :downwelling_shortwave, :downwelling_longwave, :rainfall]
+
+# Gaps longer than `max_gap` hours from `backup`, fitted to `v` where both report; returns (filled, hours filled)
+function _fill_long_gaps(v, backup; max_gap, calibrate=true, through_origin=false)
+    both = .!ismissing.(v) .& .!ismissing.(backup)
+    slope, intercept = 1.0, 0.0
+    if calibrate && count(both) >= 7 * 24
+        x, y = Float64.(backup[both]), Float64.(v[both])
+        if through_origin
+            sum(x .^ 2) > 0 && (slope = sum(x .* y) / sum(x .^ 2))
+        elseif var(x) > 0
+            slope = cov(x, y) / var(x)
+            intercept = mean(y) - slope * mean(x)
+        end
+    end
+    out = Vector{Union{Float64,Missing}}(v)
+    filled, i, n = 0, 1, length(v)
+    while i <= n
+        ismissing(v[i]) || (i += 1; continue)
+        j = i
+        while j < n && ismissing(v[j + 1])
+            j += 1
+        end
+        if j - i + 1 > max_gap
+            for k in i:j
+                ismissing(backup[k]) && continue
+                out[k] = intercept + slope * backup[k]
+                filled += 1
+            end
+        end
+        i = j + 1
+    end
+    return out, filled
+end
+
+# Gap-free hourly forcing: long gaps from BARRA-R2, short ones interpolated, missing rain from SILO
 function _gapfilled_hourly_forcing(resolved, hourly)
     (; site_name, forcing, elevation, canopy_height) = resolved
     pressure = site_pressure(forcing.air_pressure === nothing ? fill(missing, nrow(hourly)) : hourly[!, forcing.air_pressure], elevation)
@@ -203,7 +283,21 @@ function _gapfilled_hourly_forcing(resolved, hourly)
                   for (t, ah, p) in zip(ta_col, humidity_col, pressure_kPa)]
     end
     ws_col = wind_at_height.(hourly[!, forcing.wind_speed], forcing.wind_height, forcing.reference_height, canopy_height)
-    reference_temperature = fill_gaps(ta_col) .* u"°C"
+
+    # BARRA-R2 at the reference height, RH in %
+    barra(quantity) = hourly[!, reanalysis_column(quantity)]
+    barra_ta = barra(:air_temperature)
+    barra_rh = [ismissing(ah) || ismissing(t) ? missing : _rh_from_ah(ah, t) for (ah, t) in zip(barra(:absolute_humidity), barra_ta)]
+    barra_ws = wind_at_height.(barra(:wind_speed), BARRA_REFERENCE_HEIGHT, forcing.reference_height, canopy_height)
+    barra_filled = Dict{String,Int}()
+    function from_barra(label, column, v, backup; max_gap=max_interpolated_gap_hours, kwargs...)
+        is_reanalysis_column(column) && return v
+        out, barra_filled[label] = _fill_long_gaps(v, backup; max_gap, kwargs...)
+        return out
+    end
+
+    ta_filled = from_barra("Ta", forcing.air_temperature, ta_col, barra_ta)
+    reference_temperature = fill_gaps(ta_filled) .* u"°C"
 
     # Relative humidity: measured, or from absolute humidity at the air temperature. Values
     # outside 0-100% are not humidities, so they are missing.
@@ -211,13 +305,25 @@ function _gapfilled_hourly_forcing(resolved, hourly)
     rh_measured = forcing.humidity_is_absolute ?
         [ismissing(ah) ? missing : _rh_from_ah(ah, t) for (ah, t) in zip(humidity_col, ta_C)] : humidity_col
     rh_raw = [ismissing(rh) || 0.0 <= rh <= 100.0 ? rh : missing for rh in rh_measured]
-    reference_humidity = fill_gaps(rh_raw) ./ 100.0
+    reference_humidity = clamp.(fill_gaps(from_barra("RH", forcing.humidity, rh_raw, barra_rh)), 0.0, 100.0) ./ 100.0
     shortwave_col, longwave_col = hourly[!, forcing.downwelling_shortwave], hourly[!, forcing.downwelling_longwave]
-    reference_wind_speed  = fill_gaps(ws_col) .* u"m/s"
-    global_radiation      = max.(fill_gaps(shortwave_col), 0.0) .* u"W/m^2"
-    longwave_radiation    = max.(fill_gaps(longwave_col), 0.0) .* u"W/m^2"
+    reference_wind_speed  = max.(fill_gaps(from_barra("Ws", forcing.wind_speed, ws_col, barra_ws)), 0.0) .* u"m/s"
+    global_radiation      = max.(fill_gaps(from_barra("Fsd", forcing.downwelling_shortwave, shortwave_col,
+        barra(:downwelling_shortwave); through_origin=true)), 0.0) .* u"W/m^2"
+    longwave_radiation    = max.(fill_gaps(from_barra("Fld", forcing.downwelling_longwave, longwave_col,
+        barra(:downwelling_longwave))), 0.0) .* u"W/m^2"
     precip = hourly[!, forcing.rainfall]
-    rainfall_hourly       = coalesce.(precip, 0.0) .* u"kg/m^2"  # any remaining missing (partial-coverage days) assumed zero, not extrapolated
+    # Rain: every missing hour from SILO's daily totals on BARRA-R2's hours (BARRA-R2's own is ~30% high)
+    silo_rain = silo_hourly_rain(resolved, hourly.DateTime, barra(:rainfall))
+    precip_filled = if is_reanalysis_column(forcing.rainfall)
+        barra_filled["Precip (all SILO)"] = count(!ismissing, silo_rain)
+        silo_rain
+    else
+        out, barra_filled["Precip SILO"] = _fill_long_gaps(precip, silo_rain; max_gap=0, calibrate=false)
+        out
+    end
+    rainfall_hourly       = max.(coalesce.(precip_filled, 0.0), 0.0) .* u"kg/m^2"
+    println("  Hours filled: ", join(["$k $v" for (k, v) in sort(collect(barra_filled))], ", "))
 
     # What actually went into the model (post gap-fill) + which hours were
     # originally missing -- report.jl's forcing-sanity plots color these separately.
@@ -245,8 +351,28 @@ function read_hourly_site_data(resolved)
     extra_vars = String[tower_forcing_names(forcing)..., Iterators.flatten(values(forcing_backups))...]
     tower = read_ozflux_nc(path, years, site_corrections(site_name); height_series, extra_vars)
     hourly = _fill_forcing_from_backups(_aggregate_hourly(tower), forcing, forcing_backups)
-    add_reanalysis_forcing!(hourly, resolved, forcing.reanalysis)
+    # All of them, for gap filling too
+    add_reanalysis_forcing!(hourly, resolved, union(forcing.reanalysis, BARRA_GAP_QUANTITIES))
     return hourly
+end
+
+# `hourly` with the per-year files' profile sensors (discover_yearly_profile_series) joined on,
+# and `height_series` with them added
+function add_yearly_profiles(hourly, resolved, height_series)
+    (; site_name, years, reference_height) = resolved
+    profile = filter(((h, name),) -> !(name in names(hourly)),
+        discover_yearly_profile_series(site_name, years, reference_height, height_series))
+    isempty(profile) && return hourly, height_series
+    paths = yearly_profile_paths(site_name, years)
+    println("  Profile sensors from $(join(basename.(paths), ", ")): ",
+        join(["$name @ $(h) m" for (h, name) in profile], ", "))
+    names_wanted = last.(profile)
+    extra = reduce(vcat, [begin
+        df = _aggregate_hourly(read_ozflux_nc(path, [y], site_corrections(site_name); height_series=profile))
+        select(df, "DateTime", intersect(names_wanted, names(df)))
+    end for (path, y) in zip(paths, years)]; cols=:union)
+    hourly = sort!(leftjoin(hourly, extra; on=:DateTime), :DateTime)
+    return hourly, sort(vcat(height_series, filter(((h, name),) -> name in names(hourly), profile)))
 end
 
 # The site's MicroProblem over `years`, or its first `max_days` days
@@ -254,7 +380,7 @@ function prepare_site(site_name, years; max_days=nothing, litter_model=site_litt
     resolved = resolve_site(site_name, years)
     (; canopy_height, reference_height, forcing, latitude, longitude, leaf_area_index, height_series) = resolved
 
-    hourly = read_hourly_site_data(resolved)
+    hourly, height_series = add_yearly_profiles(read_hourly_site_data(resolved), resolved, height_series)
     # fill_gaps would hold a leading/trailing forcing gap flat at the nearest observation for
     # days (sun-up Fsd all night, fixed Ta) -- start and end on whole observed days instead.
     hourly = _trim_unforced_days(hourly, forcing)
@@ -294,20 +420,26 @@ function prepare_site(site_name, years; max_days=nothing, litter_model=site_litt
         horizon_angles = fill(0.0u"°", 24), sky_view_fraction = 1.0,
     )
 
-    depths = _build_depths(SIM_DEPTHS_M, vcat(_observed_depths_m(hourly), extra_soil_depths_m))
-    soil_profile = _fetch_soil_profile(site_name, latitude, longitude, depths)
+    # Initial soil state from the site's own first observed Ts/Sws (falls
+    # back to the mean air temperature / a mid-range moisture guess for any
+    # depth with no observation to anchor to).
+    function soil_on(depths)
+        soil_profile = _fetch_soil_profile(site_name, latitude, longitude, depths)
+        initial_soil_moisture = initial_moisture_profile(_hourly_depth_series(hourly, "Sws"), depths, 0.2, soil_profile; scale=sws_obs_scale(site_name, soil_profile))
+        return (; depths, soil_profile, initial_soil_moisture)
+    end
+    soil = soil_on(_build_depths(SIM_DEPTHS_M, vcat(_observed_depths_m(hourly), extra_soil_depths_m)))
+    bottom = soil_bottom(soil, mean_air_temperature, mean(pressure))
+    bottom > last(soil.depths) && (soil = soil_on(vcat(soil.depths, deep_soil_nodes(last(soil.depths), bottom))))
+    (; depths, soil_profile, initial_soil_moisture) = soil
+    println("  deepest soil node $(round(u"m", last(depths); digits=2))")
+    initial_soil_moisture[length(initial_soil_moisture)] = 1.0 - last(soil_profile.bulk_density) / last(soil_profile.mineral_density)  # bottom node always saturated (no drainage below the modelled soil column)
+    initial_soil_temperature = initial_temperature_profile(_hourly_depth_series(hourly, "Ts"), depths, mean_air_temperature)
 
     heights = _build_heights(canopy_height, reference_height, first.(height_series))
 
     canopy = canopy_model(site_name, resolved, heights)
     model = micro_model(site_name, site, soil_profile, depths, heights, canopy; litter_model)
-
-    # Initial soil state from the site's own first observed Ts/Sws (falls
-    # back to the mean air temperature / a mid-range moisture guess for any
-    # depth with no observation to anchor to).
-    initial_soil_temperature = initial_temperature_profile(_hourly_depth_series(hourly, "Ts"), depths, mean_air_temperature)
-    initial_soil_moisture = initial_moisture_profile(_hourly_depth_series(hourly, "Sws"), depths, 0.2, soil_profile; scale=sws_obs_scale(site_name, soil_profile))
-    initial_soil_moisture[length(initial_soil_moisture)] = 1.0 - last(soil_profile.bulk_density) / last(soil_profile.mineral_density)  # bottom node always saturated (no drainage below the modelled soil column)
 
     inputs = MicroInputs(;
         environment_minmax = nothing, environment_daily, environment_hourly,
@@ -364,7 +496,7 @@ function micro_model(site_name, site, soil_profile, depths, heights, canopy; lit
     atmosphere = AtmosphereModel(; heights, boundary_layer_model = boundary_layer_model_choice)
     config = MicroConfig(; convergence = convergence_choice, rainfall_schedule = rainfall_schedule_choice)
     surface = SurfaceModel(; litter_model)
-    return MicroModel(; hours = 0:1:23, site, soil, surface, atmosphere, canopy, config,
+    return MicroModel(; hours = 0:1:23, site, soil, surface, atmosphere, canopy, config, snow = site_snow(site_name),
         vapour_pressure_equation = vapour_pressure_equation_choice)
 end
 
