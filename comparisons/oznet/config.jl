@@ -34,6 +34,11 @@ compute_terrain_choice         = false
 # CosbyUnivariate() or Campbell1985() to compare.
 pedotransfer_model_choice = CosbyMultivariate()
 
+# Deepest Julia soil node: a depth in m, or "damping" for soil_bottom_dampings of the site's
+# annual damping depth (at least 2 m). It holds the deep soil temperature. NicheMapR stays at 2 m
+soil_bottom_choice = get(ENV, "OZNET_SOIL_BOTTOM", "2")
+soil_bottom_dampings = parse(Float64, get(ENV, "OZNET_SOIL_BOTTOM_DAMPINGS", "3"))
+
 # ── Weather source ────────────────────────────────────────────────────────────
 # OzNet sites are all in the Murrumbidgee catchment (southeastern Australia),
 # so every source below has coverage.

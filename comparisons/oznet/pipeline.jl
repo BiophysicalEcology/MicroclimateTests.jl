@@ -21,6 +21,12 @@
 #
 # Requires config.jl and utils.jl to already be included.
 
+include(joinpath(@__DIR__, "..", "soil_bottom.jl"))
+
+# Disk path for one site's cached simulation, tagged when the soil bottom isn't 2 m
+_sim_cache_path(site, sim_start, sim_end) = joinpath(sim_cache_dir,
+    "$(site)_$(sim_start)_$(sim_end)$(soil_bottom_choice == "2" ? "" : "_bottom_$(soil_bottom_choice)").jls")
+
 # ── OPeNDAP point-query weather fetch for SILO / BARRA ───────────────────────
 # MicroclimateMapper.PointQuery fetches via PointDataSources.jl's `getpoint`
 # (both area- and points-mode) instead of file-download-based getraster.
@@ -313,13 +319,20 @@ function prepare_site(row, weather_cache; sim_start, sim_end, auto_date_range, m
     println("  Initial ST: " * join([@sprintf("%.1f", ustrip(uconvert(u"°C", T))) for T in initial_st], ", ") * " °C")
     println("  Initial SM: " * join([@sprintf("%.3f", v) for v in initial_sm], ", "))
 
-    micro_model, _ = build_micro_model(depths, soil_profile; site = base_inputs.site)
+    # Julia's soil column deepened below 2 m if soil_bottom_choice asks; prep keeps the 2 m
+    # initial state for NicheMapR
+    deep = deepen_soil(soil_bottom_choice, soil_bottom_dampings;
+        properties_model = Microclimate.example_soil_properties_model(), depths, soil_profile,
+        initial_temperature = initial_st, initial_moisture = initial_sm,
+        deep_temperature = t_air_mean, atmospheric_pressure = standard_pressure(base_inputs.site.elevation))
+
+    micro_model, _ = build_micro_model(deep.depths, deep.soil_profile; site = base_inputs.site)
     inputs = MicroInputs(;
         environment_minmax = base_inputs.environment_minmax,
         environment_daily  = base_inputs.environment_daily,
         environment_hourly = base_inputs.environment_hourly,
-        initial_soil_temperature = initial_st,
-        initial_soil_moisture    = initial_sm,
+        initial_soil_temperature = deep.initial_temperature,
+        initial_soil_moisture    = deep.initial_moisture,
     )
 
     problem = MicroProblem(micro_model, inputs;
@@ -462,7 +475,7 @@ function run_julia_batch!(preps)
     println("\nRunning $n Julia model(s) across $(Threads.nthreads()) thread(s)...")
     batch_time = @elapsed Threads.@threads for i in 1:n
         prep = preps[i]
-        _cache_file = joinpath(sim_cache_dir, "$(prep.site_name)_$(prep.sim_start)_$(prep.sim_end).jls")
+        _cache_file = _sim_cache_path(prep.site_name, prep.sim_start, prep.sim_end)
         if reuse_simulation && isfile(_cache_file)
             results[i] = (deserialize(_cache_file), NaN)
         else
@@ -654,7 +667,7 @@ function run_site(row, weather_cache;
     end
 
     println("\nRunning Julia microclimate model ($(prep.ndays) days)...")
-    _cache_file = joinpath(sim_cache_dir, "$(prep.site_name)_$(prep.sim_start)_$(prep.sim_end).jls")
+    _cache_file = _sim_cache_path(prep.site_name, prep.sim_start, prep.sim_end)
     julia_solve_time = NaN
     micro_out = if reuse_simulation && isfile(_cache_file)
         println("\nLoading cached simulation from $(_cache_file)...")

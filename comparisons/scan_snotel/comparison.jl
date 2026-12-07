@@ -67,12 +67,23 @@ max_sim_years   = 3    # cap simulation to this many most-recent years of obs da
 plot_start = nothing
 plot_end   = nothing
 
+# ── Previous runs ─────────────────────────────────────────────────────────────
+# clear_previous_runs: delete julia_outputs/ and julia_cache/ before running
+# clear_nmr_outputs: also delete nmr_outputs/, so NicheMapR reruns every site
+clear_previous_runs = true
+clear_nmr_outputs   = false
+
 # ╔══════════════════════════════════════════════════════════════════════════╗
 # ║  MAIN LOOP                                                               ║
 # ╚══════════════════════════════════════════════════════════════════════════╝
 
+for (clear, dir) in ((clear_previous_runs, outputs_dir), (clear_previous_runs, sim_cache_dir),
+                     (clear_nmr_outputs, nmr_out_dir))
+    clear && isdir(dir) && (println("Deleting $dir"); rm(dir; recursive = true))
+end
+
 all_stats = DataFrame()
-meta_all = DataFrame(CSV.File(joinpath(@__DIR__, "Map metadata export.csv")))
+meta_all =DataFrame(CSV.File(joinpath(@__DIR__, "Map metadata export.csv")))
 meta_all[!, :ID] = strip.(string.(meta_all[!, :ID]))
 
 # ── Auto-populate sites if requested ─────────────────────────────────────────

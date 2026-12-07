@@ -22,6 +22,11 @@ compute_terrain_choice         = false
 # Campbell1985() to compare. Used by prepare_site's per-site SoilGrids fetch.
 pedotransfer_model_choice = CosbyMultivariate()
 
+# Deepest Julia soil node: a depth in m, or "damping" for soil_bottom_dampings of the site's
+# annual damping depth (at least 2 m). It holds the deep soil temperature. NicheMapR stays at 2 m
+soil_bottom_choice = get(ENV, "SCAN_SNOTEL_SOIL_BOTTOM", "2")
+soil_bottom_dampings = parse(Float64, get(ENV, "SCAN_SNOTEL_SOIL_BOTTOM_DAMPINGS", "3"))
+
 # ── Weather source ────────────────────────────────────────────────────────────
 # All sites here are SCAN/SNOTEL stations (continental USA), so every source
 # below has coverage — this is what lets the same site set be re-run against

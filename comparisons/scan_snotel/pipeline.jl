@@ -15,6 +15,7 @@
 # scripts pick it up. Requires config.jl and utils.jl to already be included.
 
 using ConstructionBase: setproperties
+include(joinpath(@__DIR__, "..", "soil_bottom.jl"))
 
 # ── Site-independent model setup ─────────────────────────────────────────────
 # Built once per script run (not per-site — nothing here depends on site_num),
@@ -226,7 +227,11 @@ _weather_cache_path(site_num, sim_start, sim_end) =
 _soil_cache_path(site_num) =
     joinpath(soil_cache_dir, "soilgrids_v2_$(nameof(typeof(pedotransfer_model_choice)))_$(site_num).jls")  # v2: SoilProfile with de_vries_shape_factor
 
-_has_nan(x::Quantity) = isnan(ustrip(x))
+# Disk path for one site's cached simulation, tagged when the soil bottom isn't 2 m
+_sim_cache_path(site, sim_start, sim_end) = joinpath(sim_cache_dir,
+    "$(site)_$(sim_start)_$(sim_end)$(soil_bottom_choice == "2" ? "" : "_bottom_$(soil_bottom_choice)").jls")
+
+_has_nan(x::Quantity) =isnan(ustrip(x))
 _has_nan(x::Real) = isnan(x)
 _has_nan(x::AbstractArray) = any(_has_nan, x)
 _has_nan(sp::SoilProfile) = _has_nan(sp.bulk_density) || _has_nan(sp.mineral_conductivity) ||
@@ -588,7 +593,7 @@ function prepare_site(site_num, meta_all, weather_cache, micro_model, soil_profi
     initial_sm = if length(sm_known_d) >= 2
         clamp.([_linterp(sm_known_d, sm_known_v, d) for d in node_depths_cm], 0.01, sat_sm)
     else
-        fill(sat_sm, 19)
+        fill(sat_sm, length(depths))
     end
     println("  Initial SM (node 1→19): " *
         join([@sprintf("%.3f", v) for v in initial_sm], ", "))
@@ -603,17 +608,24 @@ function prepare_site(site_num, meta_all, weather_cache, micro_model, soil_profi
     end
     println("  Initial snow depth: $(round(ustrip(initial_snow_depth), digits=1)) cm")
 
+    # Julia's soil column deepened below 2 m if soil_bottom_choice asks; prep keeps the 2 m
+    # initial state for NicheMapR and ClimaLand
+    deep = deepen_soil(soil_bottom_choice, soil_bottom_dampings;
+        properties_model = micro_model.soil.properties_model, depths, soil_profile = site_soil_profile,
+        initial_temperature = initial_st, initial_moisture = Vector{Float64}(initial_sm),
+        deep_temperature = t_air_mean, atmospheric_pressure = standard_pressure(base_inputs.site.elevation))
+
     # ── Build the final MicroProblem ──────────────────────────────────────────
     # Uses site_soil_profile (this site's own), not the `soil_profile`
     # parameter (only used above for the weather-fetch calls).
     site_model = setproperties(micro_model, (; site = base_inputs.site,
-        soil = setproperties(micro_model.soil, (; profile = site_soil_profile))))
+        soil = setproperties(micro_model.soil, (; deep.depths, profile = deep.soil_profile))))
     inputs = MicroInputs(;
         environment_minmax = base_inputs.environment_minmax,
         environment_daily  = base_inputs.environment_daily,
         environment_hourly = base_inputs.environment_hourly,
-        initial_soil_temperature = initial_st,
-        initial_soil_moisture    = Vector{Float64}(initial_sm),
+        initial_soil_temperature = deep.initial_temperature,
+        initial_soil_moisture    = deep.initial_moisture,
         initial_snow_depth       = initial_snow_depth,
         initial_snow_temperature = u"K"(0.0u"°C"),
     )
@@ -790,7 +802,7 @@ function run_julia_batch!(preps)
     println("\nRunning $n Julia model(s) across $(Threads.nthreads()) thread(s)...")
     batch_time = @elapsed Threads.@threads for i in 1:n
         prep = preps[i]
-        _cache_file = joinpath(sim_cache_dir, "$(prep.site_num)_$(prep.sim_start)_$(prep.sim_end).jls")
+        _cache_file = _sim_cache_path(prep.site_num, prep.sim_start, prep.sim_end)
         if reuse_simulation && isfile(_cache_file)
             results[i] = (deserialize(_cache_file), NaN)
         else
@@ -1160,7 +1172,7 @@ function run_site(site_num, meta_all, weather_cache, micro_model, soil_profile, 
     end
 
     println("\nRunning Julia microclimate model ($(prep.ndays) days)...")
-    _cache_file = joinpath(sim_cache_dir, "$(site_num)_$(prep.sim_start)_$(prep.sim_end).jls")
+    _cache_file = _sim_cache_path(site_num, prep.sim_start, prep.sim_end)
     julia_solve_time = NaN
     micro_out = if reuse_simulation && isfile(_cache_file)
         println("\nLoading cached simulation from $(_cache_file)...")
