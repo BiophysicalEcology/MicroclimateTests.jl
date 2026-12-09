@@ -3,7 +3,7 @@
 using Downloads, CSV, DataFrames, Dates, Statistics, Unitful, FluidProperties
 using Microclimate: atmospheric_pressure
 
-const OZFLUX_DIRECTORY = joinpath(@__DIR__, "..", "..", "comparisons", "ozflux")
+const OZFLUX_DIRECTORY = joinpath(@__DIR__, "..", "ozflux")
 const BARRA_DIR = BARRA_CACHE_DIRECTORY
 include(joinpath(OZFLUX_DIRECTORY, "barra.jl"))  # _barra_point: NCSS point requests
 
@@ -113,6 +113,12 @@ function relative_humidity_from_specific(specific_humidity, temperature_K, press
     return clamp(vapour_pressure / saturation, 0.0, 1.0)
 end
 
+saturation_vapour_pressure(temperature_C) = ustrip(u"Pa", FluidProperties.vapour_pressure(GoffGratch(), u"K"(temperature_C * u"°C")))
+vapour_pressure(relative_humidity, temperature_C) = relative_humidity * saturation_vapour_pressure(temperature_C)
+relative_humidity_at(vapour_pressure, temperature_C) = clamp(vapour_pressure / saturation_vapour_pressure(temperature_C), 0.0, 1.0)
+
+const CALIBRATION_TAG = "vapour_kept"  # in calibrated chunk file names; change with the calibration
+
 # ── SILO station records ────────────────────────────────────────────────────
 
 const SILO_URL = "https://www.longpaddock.qld.gov.au/cgi-bin/silo/PatchedPointDataset.php"
@@ -216,7 +222,7 @@ function calibrate_barra_temperature(barra, silo, station; method = :daily_ancho
     end
     calibrated = copy(barra)
     calibrated.air_temperature = anchored_temperature(times, temperature, anchors)
-    # Keep BARRA's relative humidity
+    calibrated.relative_humidity = relative_humidity_at.(vapour_pressure.(barra.relative_humidity, temperature), calibrated.air_temperature)  # BARRA's vapour pressure kept
     return calibrated
 end
 
@@ -261,9 +267,60 @@ function deep_soil_temperature_series(forcing)
     return DataFrame(date = daily.date, deep_soil_temperature = running)
 end
 
-# Model forcing: BARRA (raw or calibrated to the station) plus SILO station rain
-function station_forcing(station, barra, silo; calibration = :none)
+# ── BARRA wind mapped to the station's ─────────────────────────────────────
+
+# Paired BARRA and station quantiles at one synoptic hour, or nothing if too few pairs
+function wind_quantile_map(barra_times, barra_wind, observation_times, observed_wind; probabilities = 0.01:0.02:0.99)
+    pairs = [(interpolate_series(barra_times, barra_wind, τ), w) for (τ, w) in zip(observation_times, observed_wind) if !ismissing(w)]
+    length(pairs) < MINIMUM_WIND_PAIRS && return nothing
+    return (barra = quantile(first.(pairs), probabilities), station = quantile(last.(pairs), probabilities))
+end
+
+# Piecewise linear through the quantiles; above the top, scaled by the top quantiles' ratio
+function map_wind(q, x)
+    x >= q.barra[end] && return q.barra[end] > 0 ? x * q.station[end] / q.barra[end] : q.station[end]
+    x <= q.barra[1] && return q.barra[1] > 0 ? x * q.station[1] / q.barra[1] : q.station[1]
+    k = searchsortedlast(q.barra, x)
+    span = q.barra[k + 1] - q.barra[k]
+    f = span == 0 ? 0.0 : (x - q.barra[k]) / span
+    return q.station[k] + f * (q.station[k + 1] - q.station[k])
+end
+
+# BARRA wind quantile-mapped to the station's at each synoptic hour, blended in time between
+# hours; mapped winds are put back to BARRA's 10 m height
+function station_mapped_wind(barra, observed, station)
+    to_solar(t) = t - station.utc_offset + solar_offset(station.longitude)
+    maps = Tuple{Int,Any}[]
+    for hour in SYNOPTIC_HOURS
+        o = synoptic_observations(observed, hour)
+        q = wind_quantile_map(barra.datetime, barra.wind_speed, to_solar.(o.time), o.wind_speed)
+        q === nothing || push!(maps, (hour, q))
+    end
+    isempty(maps) && return nothing
+    height_ratio = (BARRA_WIND_HEIGHT / BOM_WIND_HEIGHT)^0.15
+    solar_minus_standard = solar_offset(station.longitude) - station.utc_offset
+    return map(zip(barra.datetime, barra.wind_speed)) do (t, x)
+        standard_hour = Dates.value(Millisecond(t - solar_minus_standard - floor(t - solar_minus_standard, Day))) / 3_600_000
+        before = findlast(m -> m[1] <= standard_hour, maps)
+        before === nothing && (before = length(maps))
+        after = before == length(maps) ? 1 : before + 1
+        h0, h1 = maps[before][1], maps[after][1]
+        gap = mod(h1 - h0, 24); gap == 0 && (gap = 24)
+        f = mod(standard_hour - h0, 24) / gap
+        mapped = (1 - f) * map_wind(maps[before][2], x) + f * map_wind(maps[after][2], x)
+        max(mapped, 0.0) * height_ratio
+    end
+end
+
+# Model forcing: BARRA (raw or calibrated to the station) plus SILO station rain;
+# `observed` (BoM 3-hourly records) maps the wind to the station's
+function station_forcing(station, barra, silo; calibration = :none, observed = nothing)
     forcing = calibration === :none ? copy(barra) : calibrate_barra_temperature(barra, silo, station; method = calibration)
+    if observed !== nothing
+        mapped = station_mapped_wind(barra, observed, station)
+        mapped === nothing && return nothing  # too few wind observations
+        forcing.wind_speed = mapped
+    end
     forcing.rainfall = silo_hourly_rain(silo, forcing, station)
     return forcing
 end

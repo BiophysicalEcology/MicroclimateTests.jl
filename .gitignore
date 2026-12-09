@@ -31,5 +31,5 @@ egg_model/demos/bendigo_feb1_driver.csv
 egg_model/demos/bendigo_julia_reference_output.csv
 comparisons/ozflux/gww_debug_output.jls
 
-dew_frost/bom_frost/outputs/
-dew_frost/bom_frost/data/
+comparisons/bom_stations/outputs/
+comparisons/bom_stations/data/

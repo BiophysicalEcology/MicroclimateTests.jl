@@ -53,7 +53,7 @@ function grass_canopy()
         stomatal_model = MoistureResponsiveStomatalConductance())
 end
 
-function build_frost_model(station, soil_profile, surface_configuration)
+function build_frost_model(station, soil_profile, surface_configuration; boundary_layer_model = MoninObukhov())
     site = Site(; latitude = station.latitude * u"°", longitude = station.longitude * u"°", elevation = station.elevation * u"m",
         slope = 0.0u"°", aspect = 0.0u"°", horizon_angles = fill(0.0u"°", 24), sky_view_fraction = 1.0)
     soil = SoilModel(; depths = SOIL_DEPTHS, profile = soil_profile,
@@ -64,7 +64,7 @@ function build_frost_model(station, soil_profile, surface_configuration)
     canopy = surface_configuration === :grass_canopy ? grass_canopy() : NoCanopy()
     MicroModel(; site, soil,
         surface = SurfaceModel(; condensation_model = GarrattSegalCondensation()),
-        atmosphere = AtmosphereModel(; heights = air_heights(surface_configuration)),
+        atmosphere = AtmosphereModel(; heights = air_heights(surface_configuration), boundary_layer_model),
         canopy, snow = NoSnow(),
         config = MicroConfig(; convergence = FixedIterationConvergence(SOIL_ITERATIONS), rainfall_schedule = HourlyRainfall()))
 end
@@ -145,8 +145,9 @@ top_canopy_layer(canopy) = 1  # layers are stored top to bottom
 
 # ── Runs in year chunks, soil state carried across, resumable ────────────────
 
+forcing_tag(forcing_name) = occursin("calibrated", string(forcing_name)) ? "$(forcing_name)_$(CALIBRATION_TAG)" : string(forcing_name)
 chunk_file(station, surface_configuration, forcing_name, years) = joinpath(CHUNK_DIRECTORY,
-    "$(station.station_number)_$(surface_configuration)_$(forcing_name)_$(SOLVER_TAG)_$(first(years))-$(last(years)).jls")
+    "$(station.station_number)_$(surface_configuration)_$(forcing_tag(forcing_name))_$(SOLVER_TAG)_$(first(years))-$(last(years)).jls")
 
 function solve_chunk(model, forcing, deep_soil, soil_state)
     problem = station_problem(model, forcing, deep_soil, soil_state.temperature, soil_state.moisture)

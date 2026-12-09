@@ -1,5 +1,5 @@
 # Step 1: reproduce the 2012 confusion counts from the cached files, then rescore under the fixed logic
-#   julia --project=c:/git/BiophysicalEcologyEnv dew_frost/bom_frost/rescore_nichemapr_2012.jl
+#   julia --project=c:/git/BiophysicalEcologyEnv comparisons/bom_stations/rescore_nichemapr_2012.jl
 
 include("config.jl")
 include("observations.jl")

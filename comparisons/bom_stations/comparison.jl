@@ -1,5 +1,5 @@
 # Runs Microclimate.jl at BoM frost stations and scores frost predictions
-#   julia --project=c:/git/BiophysicalEcologyEnv -t auto dew_frost/bom_frost/comparison.jl [station numbers...]
+#   julia --project=c:/git/BiophysicalEcologyEnv -t auto comparisons/bom_stations/comparison.jl [station numbers...]
 # Stations, and each station's four runs, go on threads
 # No arguments: the pilot stations. "all": every station.
 
@@ -9,9 +9,13 @@ include("forcing.jl")
 include("frost_metrics.jl")
 include("thermometer.jl")
 include("model.jl")
+include("bom_database.jl")
 
 const SURFACE_CONFIGURATIONS = (:bare_ground, :grass_canopy)
-const FORCINGS = (barra_raw = :none, barra_calibrated = :daily_anchored)
+# Temperature calibration, and whether the wind is mapped to the station's
+const FORCINGS = (barra_raw = (calibration = :none, map_wind = false),
+                  barra_calibrated = (calibration = :daily_anchored, map_wind = false),
+                  barra_calibrated_wind = (calibration = :daily_anchored, map_wind = true))
 
 negate(x) = ismissing(x) ? missing : -x
 at_or_below(x, threshold) = ismissing(x) ? missing : x <= threshold
@@ -60,7 +64,7 @@ baseline_predictors(valid) = (
     barra_screen_2C = (at_or_below.(valid.barra_minimum_temperature, SCREEN_FROST_THRESHOLD), negate.(valid.barra_minimum_temperature)),
 )
 
-function run_comparison_station(station_row)
+function run_comparison_station(station_row, bom)
     station = station_with_elevation(station_row)
     observations = load_station_observations(station.station_number)
     silo = silo_station_data(station.station_number)
@@ -81,8 +85,12 @@ function run_comparison_station(station_row)
 
     # Each forcing × surface run on its own thread
     soil_profile = station_soil_profile(station)
-    runs = [(forcing_name, surface_configuration) for forcing_name in keys(FORCINGS) for surface_configuration in SURFACE_CONFIGURATIONS]
-    forcings = Dict(name => station_forcing(station, barra, silo; calibration) for (name, calibration) in pairs(FORCINGS))
+    observed = bom[bom.station_number .== station.station_number, :]
+    forcings = Dict(name => station_forcing(station, barra, silo; f.calibration, observed = f.map_wind ? observed : nothing)
+                    for (name, f) in pairs(FORCINGS))
+    filter!(p -> p.second !== nothing, forcings)  # no wind-mapped run without wind observations
+    runs = [(forcing_name, surface_configuration) for forcing_name in keys(FORCINGS) if haskey(forcings, forcing_name)
+            for surface_configuration in SURFACE_CONFIGURATIONS]
     tasks = [Threads.@spawn station_daily_table(station, observations, forcings[name], surface_configuration, name, soil_profile)
              for (name, surface_configuration) in runs]
     daily_tables = fetch.(tasks)
@@ -103,13 +111,14 @@ function main(arguments)
     stations = load_frost_stations()
     wanted = isempty(arguments) ? PILOT_STATIONS : arguments == ["all"] ? stations.station_number : parse.(Int, arguments)
     mkpath(joinpath(OUTPUT_DIRECTORY, "daily"))
+    bom = load_bom_three_hourly()
     selected = collect(eachrow(filter(r -> r.station_number in wanted, stations)))
     results = Vector{Any}(nothing, length(selected))
     Threads.@threads :dynamic for i in eachindex(selected)
         row = selected[i]
         println("Station $(row.station_number) $(row.station_name)")
         try
-            results[i] = run_comparison_station(row)
+            results[i] = run_comparison_station(row, bom)
         catch err
             @warn "station $(row.station_number) failed" exception = (err, catch_backtrace())
         end

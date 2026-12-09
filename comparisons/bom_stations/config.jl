@@ -36,6 +36,8 @@ const REFERENCE_HEIGHT = 2.0       # m
 const GRASS_HEIGHT = 0.04          # m, BoM grass cut to 25–50 mm
 const GRASS_LEAF_AREA_INDEX = 1.5
 const MINIMUM_WIND_SPEED = 0.1     # m/s at 2 m
+const BOM_WIND_HEIGHT = 10.0        # m, BoM synoptic anemometer
+const MINIMUM_WIND_PAIRS = 365      # BARRA-station pairs to map wind at a synoptic hour
 
 # Pilot stations
 const PILOT_STATIONS = [89085, 61051]  # Ararat, Murrurundi

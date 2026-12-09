@@ -14,7 +14,7 @@ This folder tests how well Microclimate.jl predicts frost at 107 BoM stations ov
 
 ## Scripts
 
-Run from the repository root with `julia --project=c:/git/BiophysicalEcologyEnv dew_frost/bom_frost/<script>.jl`.
+Run from the repository root with `julia --project=c:/git/BiophysicalEcologyEnv comparisons/bom_stations/<script>.jl`.
 
 - `rescore_nichemapr_2012.jl` reproduces the 2012 confusion counts at all 107 stations, then scores them again under the fixed logic.
 - `fetch_forcing.jl [stations...]` downloads SILO and BARRA for the given stations.

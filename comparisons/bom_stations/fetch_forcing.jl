@@ -1,5 +1,5 @@
 # Fetches and caches SILO station records and BARRA-R2 forcing
-#   julia --project=c:/git/BiophysicalEcologyEnv dew_frost/bom_frost/fetch_forcing.jl [station numbers...]
+#   julia --project=c:/git/BiophysicalEcologyEnv comparisons/bom_stations/fetch_forcing.jl [station numbers...]
 
 include("config.jl")
 include("observations.jl")
